@@ -42,6 +42,60 @@ pub struct ChatSettings {
     pub system_prompt: String,
 }
 
+/// A tenant-neutral description of one Entra-registered Ledgrrr backend.
+/// `backend_id` is the Entra application/client ID and is the stable key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendProfile {
+    pub backend_id: String,
+    pub service_principal_id: String,
+    pub display_name: String,
+    pub endpoint_url: String,
+    pub audience: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub accounts: Vec<String>,
+    #[serde(default)]
+    pub processes: Vec<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BackendRegistry {
+    #[serde(default)]
+    pub backends: Vec<BackendProfile>,
+}
+
+impl BackendRegistry {
+    pub fn upsert(&mut self, profile: BackendProfile) {
+        if let Some(existing) = self
+            .backends
+            .iter_mut()
+            .find(|existing| existing.backend_id == profile.backend_id)
+        {
+            *existing = profile;
+        } else {
+            self.backends.push(profile);
+        }
+        self.backends
+            .sort_by(|left, right| left.backend_id.cmp(&right.backend_id));
+    }
+
+    pub fn remove(&mut self, backend_id: &str) -> bool {
+        let before = self.backends.len();
+        self.backends
+            .retain(|backend| backend.backend_id != backend_id);
+        before != self.backends.len()
+    }
+
+    pub fn get(&self, backend_id: &str) -> Option<&BackendProfile> {
+        self.backends
+            .iter()
+            .find(|backend| backend.backend_id == backend_id)
+    }
+}
+
 impl Default for ChatSettings {
     fn default() -> Self {
         Self {
@@ -94,6 +148,9 @@ pub struct AppSettings {
     /// one manually.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub b00t_server_api_key: Option<String>,
+    /// Entra-discovered Ledgrrr backends available to the signed-in user.
+    #[serde(default)]
+    pub backend_registry: BackendRegistry,
 }
 
 fn default_enable_tray() -> bool {
@@ -118,6 +175,7 @@ impl Default for AppSettings {
             enable_tray: true,
             last_test_result: None,
             b00t_server_api_key: None,
+            backend_registry: BackendRegistry::default(),
         }
     }
 }

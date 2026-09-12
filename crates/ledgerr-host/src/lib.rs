@@ -1,6 +1,7 @@
 pub mod agent_runtime;
 pub mod chat;
 pub mod chat_tools;
+pub mod entra_backends;
 pub mod evidence;
 pub mod internal_openai;
 #[cfg(feature = "local-llm")]

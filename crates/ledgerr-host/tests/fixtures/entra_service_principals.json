@@ -1,0 +1,7 @@
+{
+  "value": [
+    {"id":"sp-a","appId":"app-a","displayName":"Ledger A","tags":["ledgrrr-backend","ledgrrr:endpoint=https://a.example.test/mcp","ledgrrr:audience=api://app-a","ledgrrr:model=model-a","ledgrrr:capability=read"]},
+    {"id":"sp-b","appId":"app-b","displayName":"Ledger B","tags":["ledgrrr-backend","ledgrrr:endpoint=https://b.example.test/mcp","ledgrrr:account=account-b","ledgrrr:process=process-b"]},
+    {"id":"sp-c","appId":"app-c","displayName":"Unassigned Ledger","tags":["ledgrrr-backend","ledgrrr:endpoint=https://c.example.test/mcp"]}
+  ]
+}
