@@ -39,6 +39,7 @@ pub const SCHEMA_TOOL: &str = "ledgerr_schema";
 pub const MANIFEST_TOOL: &str = "ledgerr_manifest";
 pub const BUDGET_TOOL: &str = "ledgerr_budget";
 pub const GCP_BILLING_TOOL: &str = "ledgerr_gcp_billing";
+pub const SCOPE_TOOL: &str = "ledgerr_scope";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolContractSpec {
@@ -980,6 +981,28 @@ pub fn parse_evidence(arguments: &Value) -> Result<EvidenceArgs, ToolError> {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", deny_unknown_fields)]
+pub enum ScopeArgs {
+    /// Report the calling agent's own ring assignment and tool-family
+    /// visibility. Always callable — `ledgerr_scope` is a core tool
+    /// family (`rings::CORE_TOOL_FAMILIES`), reachable even by an
+    /// unregistered (Sandboxed) caller.
+    #[serde(rename = "whoami")]
+    Whoami,
+    /// Ask the AGT policy pipeline to move the calling agent to a
+    /// different ring. `ring` is one of "admin" | "standard" |
+    /// "restricted" | "sandboxed" (case-insensitive, matches
+    /// `rings::ring_from_env_str`). Almost always returns a
+    /// pending-approval result — see `handle_scope_tool`.
+    #[serde(rename = "request_increase")]
+    RequestIncrease { ring: String },
+}
+
+pub fn parse_scope(arguments: &Value) -> Result<ScopeArgs, ToolError> {
+    parse_args(arguments)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", deny_unknown_fields)]
 pub enum SchemaArgs {
     #[serde(rename = "list_kinds")]
     ListKinds {
@@ -1087,6 +1110,7 @@ pub fn tool_input_schema(name: &str) -> Value {
         SCHEMA_TOOL => root_schema_to_value(schema_for!(SchemaArgs)),
         BUDGET_TOOL => root_schema_to_value(schema_for!(BudgetArgs)),
         GCP_BILLING_TOOL => root_schema_to_value(schema_for!(GcpBillingArgs)),
+        SCOPE_TOOL => root_schema_to_value(schema_for!(ScopeArgs)),
         _ => json!({ "type": "object" }),
     }
 }
@@ -1812,4 +1836,33 @@ pub struct FetchQueueResponse {
     pub offset: u32,
     /// Limit used in query
     pub limit: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_scope_whoami() {
+        let parsed = parse_scope(&json!({ "action": "whoami" })).unwrap();
+        assert_eq!(parsed, ScopeArgs::Whoami);
+    }
+
+    #[test]
+    fn parse_scope_request_increase() {
+        let parsed =
+            parse_scope(&json!({ "action": "request_increase", "ring": "restricted" })).unwrap();
+        assert_eq!(
+            parsed,
+            ScopeArgs::RequestIncrease {
+                ring: "restricted".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn parse_scope_rejects_unknown_action() {
+        let err = parse_scope(&json!({ "action": "not_a_real_action" })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidInput(_)));
+    }
 }
