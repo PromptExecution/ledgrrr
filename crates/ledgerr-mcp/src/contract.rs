@@ -65,9 +65,10 @@ pub const TOOL_REGISTRY: &[&str] = &[
     MANIFEST_TOOL,
     BUDGET_TOOL,
     GCP_BILLING_TOOL,
+    SCOPE_TOOL,
 ];
 
-pub const PUBLISHED_TOOLS: [ToolContractSpec; 14] = [
+pub const PUBLISHED_TOOLS: [ToolContractSpec; 15] = [
     ToolContractSpec {
         name: DOCUMENTS_TOOL,
         purpose: "document intake (PDF, image, CSV), tagging, filesystem metadata sync",
@@ -207,6 +208,11 @@ pub const PUBLISHED_TOOLS: [ToolContractSpec; 14] = [
         name: GCP_BILLING_TOOL,
         purpose: "GCP BigQuery Billing Export (FOCUS-conformant) ingestion into ledgerr_focus::CostAndUsageRow",
         actions: &["ingest_since", "query_last_run", "dry_run_map_row"],
+    },
+    ToolContractSpec {
+        name: SCOPE_TOOL,
+        purpose: "self-service ring introspection (whoami) and AGT-governed scope-increase requests",
+        actions: &["whoami", "request_increase"],
     },
 ];
 
