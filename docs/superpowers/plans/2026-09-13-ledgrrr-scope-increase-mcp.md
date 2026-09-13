@@ -599,7 +599,24 @@ fn handle_scope_request_increase(
 }
 ```
 
-Note: `msft_agent_gov_ledgrrr::PolicyDecision` must be a public re-export for this to compile — check `crates/msft-agent-gov-ledgrrr/src/lib.rs`'s `pub use agentmesh::{...}` line (it currently re-exports `ClientError, GovernanceResult, LifecycleManager, LifecycleState, Ring, TrustScore, TrustTier` — **`PolicyDecision` is not in that list**, but it's already used in `msft-agent-gov-ledgrrr`'s own public `ToolCallDecision.policy` field, so it must already resolve somehow for downstream crates. Verify with `cargo doc -p msft-agent-gov-ledgrrr --no-deps` or a quick `cargo check -p ledgerr-mcp` after adding the `match decision.policy` line above — if it fails to resolve, add `PolicyDecision` to that `pub use agentmesh::{...}` re-export list as a one-line fix before proceeding.
+**Required first edit before the rest of this step compiles:** `msft_agent_gov_ledgrrr::PolicyDecision` is used above but is confirmed NOT in that crate's public re-export list — `crates/msft-agent-gov-ledgrrr/src/lib.rs` currently has:
+
+```rust
+pub use agentmesh::{
+    ClientError, GovernanceResult, LifecycleManager, LifecycleState, Ring, TrustScore, TrustTier,
+};
+```
+
+`PolicyDecision` is missing (confirmed via `git grep` against `origin/main` — it's used internally via a plain `use agentmesh::{..., PolicyDecision, ...}`, not re-exported). Change this line to:
+
+```rust
+pub use agentmesh::{
+    ClientError, GovernanceResult, LifecycleManager, LifecycleState, PolicyDecision, Ring,
+    TrustScore, TrustTier,
+};
+```
+
+Do this before writing `handle_scope_request_increase`'s `match decision.policy` line — without it, `ledgerr-mcp` won't compile against `msft_agent_gov_ledgrrr::PolicyDecision`.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -919,6 +936,18 @@ with:
    could theoretically push a notification since it's in-process, but a
    single-caller self-promotion edge case did not seem worth a bespoke
    notification path; revisit if that turns out to matter in practice.
+   **If this bridge is built later**: this is a cross-process pub/sub
+   problem (one event, "agent X's ring changed", fanned out to whichever
+   `ledgerr-mcp-server` stdio process holds that agent's connection, if
+   any) — not a data-shape/query problem, so GraphQL (subscriptions over
+   WebSocket/SSE) is a poor fit and would force a persistent-connection
+   server/client onto `ledgerr-mcp-server`, which is deliberately kept
+   synchronous with no persistent runtime (see its own doc comment on why
+   it skipped the `rmcp` SDK). The b00t hive's own NATS mesh work in
+   flight (`b00t-comms`/`NatsMeshNode`, `elasticdotventures/_b00t_` PR
+   #1310) already exists for exactly this class of cross-process event
+   broadcast and would be reuse, not new infra — prefer it over inventing
+   a GraphQL layer if/when this gets built.
 ```
 
 - [ ] **Step 4: N/A**
