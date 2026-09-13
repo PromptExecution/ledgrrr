@@ -377,11 +377,37 @@ Filed as sub-issues linked from #222:
    Standard from Restricted at call time, since `execute_with_governance`
    alone doesn't today.
 3. [`#226`](https://github.com/PromptExecution/ledgrrr/issues/226) —
-   **Scope-increase MCP mechanism** (§4.2) — new `ledgerr_scope` tool
-   family (or extension of `ledgerr_schema`) with `whoami` /
-   `request_increase` actions, backed by a new AGT policy rule (not a
-   parallel engine), plus `listChanged: true` + `notifications/tools/list_changed`
-   after a successful increase. Depends on #224 and #225.
+   **Scope-increase MCP mechanism** (§4.2) — **shipped**: new `ledgerr_scope`
+   core tool family with `whoami` / `request_increase` actions, backed by a
+   new `scope-increase-approval-gate` AGT policy rule (not a parallel
+   engine); `initialize` advertises `capabilities.tools.listChanged: true`.
+   **Not shipped**: the actual `notifications/tools/list_changed` *push*.
+   Reason, found during implementation: the code path that actually
+   changes an agent's ring (`register_agent_at_ring`/`promote_to_admin`,
+   called from an operator-approval flow) runs in a different
+   binary/process (`ledgerr-desktop-agent`) than the one holding the MCP
+   stdio pipe open (`ledgerr-mcp-server`) — there is no existing IPC
+   between them to signal "push a notification now." Building that bridge
+   is new infrastructure, out of scope for this issue; `request_increase`
+   instead returns an honest `pending_approval` status inline, and an HTTP
+   or stdio caller can poll `whoami` afterward. The one case that *is*
+   synchronous — an already-Admin-ring caller, via `check_tool_call`'s
+   existing Admin bypass — does perform the ring change immediately and
+   could theoretically push a notification since it's in-process, but a
+   single-caller self-promotion edge case did not seem worth a bespoke
+   notification path; revisit if that turns out to matter in practice.
+   **If this bridge is built later**: this is a cross-process pub/sub
+   problem (one event, "agent X's ring changed", fanned out to whichever
+   `ledgerr-mcp-server` stdio process holds that agent's connection, if
+   any) — not a data-shape/query problem, so GraphQL (subscriptions over
+   WebSocket/SSE) is a poor fit and would force a persistent-connection
+   server/client onto `ledgerr-mcp-server`, which is deliberately kept
+   synchronous with no persistent runtime (see its own doc comment on why
+   it skipped the `rmcp` SDK). The b00t hive's own NATS mesh work in
+   flight (`b00t-comms`/`NatsMeshNode`, `elasticdotventures/_b00t_` PR
+   #1310) already exists for exactly this class of cross-process event
+   broadcast and would be reuse, not new infra — prefer it over inventing
+   a GraphQL layer if/when this gets built.
 4. [`#227`](https://github.com/PromptExecution/ledgrrr/issues/227) —
    **HTTP transport → streaming** (SSE or MCP Streamable HTTP), replacing or
    augmenting #223's synchronous `tiny_http` POST/response model, needed for
