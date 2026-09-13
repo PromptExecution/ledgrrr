@@ -380,14 +380,22 @@ Filed as sub-issues linked from #222:
    **Scope-increase MCP mechanism** (§4.2) — **shipped**: new `ledgerr_scope`
    core tool family with `whoami` / `request_increase` actions, backed by a
    new `scope-increase-approval-gate` AGT policy rule (not a parallel
-   engine); `initialize` advertises `capabilities.tools.listChanged: true`.
+   engine); `initialize` advertises `capabilities.tools.listChanged: true`
+   (this advertisement is not yet backed by any push — see below; harmless
+   today because `tools/list` visibility is fixed for a connection's
+   lifetime, but would become a protocol-conformance gap once per-caller
+   filtering changes mid-connection).
    **Not shipped**: the actual `notifications/tools/list_changed` *push*.
    Reason, found during implementation: the code path that actually
    changes an agent's ring (`register_agent_at_ring`/`promote_to_admin`,
-   called from an operator-approval flow) runs in a different
-   binary/process (`ledgerr-desktop-agent`) than the one holding the MCP
-   stdio pipe open (`ledgerr-mcp-server`) — there is no existing IPC
-   between them to signal "push a notification now." Building that bridge
+   intended to eventually be called from an operator-approval flow that
+   does not exist yet — today `request_increase` logs the request
+   (`tracing::warn!`) and returns `pending_approval`, but there is no
+   queue, store, or notification for an operator to act on; approval
+   intake, not just the notification push, is deferred work) runs in a
+   different binary/process (`ledgerr-desktop-agent`) than the one holding
+   the MCP stdio pipe open (`ledgerr-mcp-server`) — there is no existing
+   IPC between them to signal "push a notification now." Building that bridge
    is new infrastructure, out of scope for this issue; `request_increase`
    instead returns an honest `pending_approval` status inline, and an HTTP
    or stdio caller can poll `whoami` afterward. The one case that *is*

@@ -170,13 +170,50 @@ fn request_increase_after_registration_is_pending_not_granted() {
         json!({ "name": "ledgerr_documents", "arguments": { "action": "list_accounts" } }),
     );
 
+    // Admin is the only ring more privileged than Standard, so it's the only
+    // genuine "increase" a Standard caller can request.
     let response = call_scope(
         &mut client,
-        json!({ "action": "request_increase", "ring": "restricted" }),
+        json!({ "action": "request_increase", "ring": "admin" }),
     );
     assert_eq!(response["result"]["isError"], json!(false));
     let payload = payload_of(&response);
     assert_eq!(payload["status"], json!("pending_approval"));
+
+    // Ring must be unchanged.
+    let whoami = payload_of(&call_scope(&mut client, json!({ "action": "whoami" })));
+    assert_eq!(whoami["ring"], json!("Standard"));
+}
+
+// Restricted (Ring 2) is LESS privileged than Standard (Ring 1) — see
+// `restricted_visible_families_are_a_subset_of_standard` in
+// `msft-agent-gov-ledgrrr::rings`. Requesting "restricted" from a Standard
+// agent is not an increase at all, so the post-I1/I2 direction check now
+// rejects it immediately rather than deferring it as pending_approval.
+#[test]
+fn request_increase_of_non_increasing_ring_is_rejected_immediately() {
+    let mut client = McpStdioClient::spawn(
+        "scope-increase-non-increase",
+        Some("non-increase-scope-agent"),
+    );
+    initialize_stdio(&mut client);
+
+    let _ = client.request(
+        "tools/call",
+        json!({ "name": "ledgerr_documents", "arguments": { "action": "list_accounts" } }),
+    );
+
+    let response = call_scope(
+        &mut client,
+        json!({ "action": "request_increase", "ring": "restricted" }),
+    );
+    assert_eq!(response["result"]["isError"], json!(true));
+    let payload = payload_of(&response);
+    assert_eq!(payload["error_type"], json!("InvalidInput"));
+    assert!(payload["message"]
+        .as_str()
+        .unwrap()
+        .contains("not an increase"));
 
     // Ring must be unchanged.
     let whoami = payload_of(&call_scope(&mut client, json!({ "action": "whoami" })));

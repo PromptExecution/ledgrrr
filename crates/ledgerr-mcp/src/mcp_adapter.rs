@@ -72,8 +72,8 @@ fn external_tool_descriptors() -> Vec<Value> {
 // Public re-exports are always available (they're just constants).
 pub use crate::contract::{
     AUDIT_TOOL, BUDGET_TOOL, DOCUMENTS_TOOL, EVIDENCE_TOOL, FOCUS_TOOL, GCP_BILLING_TOOL,
-    MANIFEST_TOOL, ONTOLOGY_TOOL, RECONCILIATION_TOOL, REVIEW_TOOL, SCHEMA_TOOL, TAX_TOOL,
-    WORKFLOW_TOOL, XERO_TOOL,
+    MANIFEST_TOOL, ONTOLOGY_TOOL, RECONCILIATION_TOOL, REVIEW_TOOL, SCHEMA_TOOL, SCOPE_TOOL,
+    TAX_TOOL, WORKFLOW_TOOL, XERO_TOOL,
 };
 
 // ── Default dispatch ──────────────────────────────────────────────────────────
@@ -261,8 +261,6 @@ pub fn handle_focus_tool(arguments: &Value) -> Value {
     }
 }
 
-pub use crate::contract::SCOPE_TOOL;
-
 pub fn handle_scope_tool(
     gw: &msft_agent_gov_ledgrrr::LedgrrAgtGateway,
     agent_id: Option<&str>,
@@ -291,6 +289,8 @@ fn handle_scope_whoami(
 ) -> Value {
     use msft_agent_gov_ledgrrr::rings;
 
+    tracing::debug!(agent_id, "ledgerr_scope.whoami queried");
+
     let (ring, granted_families) = match agent_id {
         Some(id) => {
             let ring = gw.ring_for_agent(id);
@@ -305,8 +305,9 @@ fn handle_scope_whoami(
     let payload = json!({
         "agent_id": agent_id,
         "ring": ring.map(|r| format!("{r:?}")),
-        "granted_families": granted_families,
+        "ring_visible_families_advisory": granted_families,
         "core_families": rings::CORE_TOOL_FAMILIES,
+        "enforcement_note": "tools/list filtering by ring only applies when LEDGERR_MCP_RING is set on the server process; tools/call authorization today does not differentiate Standard from Restricted — see LEDGERR_POLICY_YAML",
     });
     json!({ "content": [text_content(payload)], "isError": false })
 }
@@ -346,8 +347,21 @@ fn handle_scope_request_increase(
 
     let decision = gw.check_tool_call(agent_id, crate::contract::SCOPE_TOOL, "request_increase");
 
+    if target_ring >= decision.ring {
+        return error_envelope(&crate::ToolError::InvalidInput(format!(
+            "'{ring_str}' ({target_ring:?}) is not an increase over current ring {:?}",
+            decision.ring
+        )));
+    }
+
     if !decision.allowed {
         if let msft_agent_gov_ledgrrr::PolicyDecision::RequiresApproval(reason) = &decision.policy {
+            tracing::warn!(
+                agent_id,
+                requested_ring = ring_str,
+                current_ring = ?decision.ring,
+                "scope increase requested"
+            );
             let payload = json!({
                 "status": "pending_approval",
                 "requested_ring": ring_str,
@@ -362,14 +376,7 @@ fn handle_scope_request_increase(
         return governance_denied_result(crate::contract::SCOPE_TOOL, &reason);
     }
 
-    let outcome = if target_ring == msft_agent_gov_ledgrrr::Ring::Admin {
-        gw.promote_to_admin(agent_id)
-            .map(|_| msft_agent_gov_ledgrrr::Ring::Admin)
-    } else {
-        gw.register_agent_at_ring(agent_id, target_ring)
-    };
-
-    match outcome {
+    match gw.register_agent_at_ring(agent_id, target_ring) {
         Ok(assigned_ring) => {
             let payload = json!({ "status": "granted", "ring": format!("{assigned_ring:?}") });
             json!({ "content": [text_content(payload)], "isError": false })
@@ -4131,12 +4138,22 @@ mod scope_tool_tests {
         let payload: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(payload["ring"], json!("Standard"));
-        let granted = payload["granted_families"].as_array().unwrap();
+        let granted = payload["ring_visible_families_advisory"]
+            .as_array()
+            .unwrap();
         assert!(granted.iter().any(|f| f == "ledgerr_documents"));
     }
 
     #[test]
-    fn scope_request_increase_pending_for_registered_standard_agent() {
+    // Restricted (Ring 2) is LESS privileged than Standard (Ring 1) —
+    // `restricted_visible_families_are_a_subset_of_standard` pins that
+    // ordering. Requesting "restricted" from a Standard agent is therefore
+    // not an increase at all, and post-I1/I2 the direction check now
+    // rejects it immediately rather than deferring it as pending_approval
+    // (previously this test exercised the pre-fix "any ring change is
+    // accepted as pending" behavior, which is exactly the bug I2 describes,
+    // just on the non-Admin/non-live-mutation side of it).
+    fn scope_request_increase_rejected_for_standard_agent_requesting_non_increase_ring() {
         let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
         gw.register_agent("standard-agent");
 
@@ -4146,14 +4163,17 @@ mod scope_tool_tests {
             &json!({ "action": "request_increase", "ring": "restricted" }),
         );
 
-        assert_eq!(
-            result["isError"],
-            json!(false),
-            "pending approval is not a client error: {result:?}"
-        );
+        assert_eq!(result["isError"], json!(true), "{result:?}");
         let payload: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(payload["status"], json!("pending_approval"));
+        assert_eq!(payload["error_type"], json!("InvalidInput"));
+        assert!(
+            payload["message"]
+                .as_str()
+                .unwrap()
+                .contains("not an increase"),
+            "{payload:?}"
+        );
 
         // Ring must NOT have changed.
         assert_eq!(gw.ring_for_agent("standard-agent"), Ring::Standard);
@@ -4208,8 +4228,13 @@ mod scope_tool_tests {
         assert_eq!(payload["error_type"], json!("InvalidInput"));
     }
 
+    // Admin is the most-privileged ring (Ring 0); no target ring is an
+    // "increase" over it, including a numerically-higher-discriminant ring
+    // like Restricted. Prior to the I1/I2 fix this branch reached
+    // `promote_to_admin`/`register_agent_at_ring` unconditionally and
+    // reported "granted" with the ring silently demoted — that was the bug.
     #[test]
-    fn scope_request_increase_granted_immediately_for_admin_caller() {
+    fn scope_request_increase_rejected_for_admin_caller_requesting_non_increase() {
         let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
         gw.register_agent("admin-agent");
         gw.promote_to_admin("admin-agent").unwrap();
@@ -4220,10 +4245,91 @@ mod scope_tool_tests {
             &json!({ "action": "request_increase", "ring": "restricted" }),
         );
 
-        assert_eq!(result["isError"], json!(false), "{result:?}");
+        assert_eq!(result["isError"], json!(true), "{result:?}");
         let payload: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(payload["status"], json!("granted"));
-        assert_eq!(gw.ring_for_agent("admin-agent"), Ring::Restricted);
+        assert_eq!(payload["error_type"], json!("InvalidInput"));
+        assert!(
+            payload["message"]
+                .as_str()
+                .unwrap()
+                .contains("not an increase"),
+            "{payload:?}"
+        );
+        assert_eq!(gw.ring_for_agent("admin-agent"), Ring::Admin);
+    }
+
+    #[test]
+    fn scope_request_increase_rejected_for_non_admin_caller_requesting_admin() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        gw.register_agent("standard-agent");
+
+        let result = handle_scope_tool(
+            &gw,
+            Some("standard-agent"),
+            &json!({ "action": "request_increase", "ring": "admin" }),
+        );
+
+        assert_eq!(
+            result["isError"],
+            json!(false),
+            "pending approval is not a client error: {result:?}"
+        );
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["status"], json!("pending_approval"));
+        assert_eq!(gw.ring_for_agent("standard-agent"), Ring::Standard);
+    }
+
+    #[test]
+    fn scope_request_increase_rejected_for_admin_caller_re_requesting_admin() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        gw.register_agent("admin-agent-2");
+        gw.promote_to_admin("admin-agent-2").unwrap();
+
+        let result = handle_scope_tool(
+            &gw,
+            Some("admin-agent-2"),
+            &json!({ "action": "request_increase", "ring": "admin" }),
+        );
+
+        assert_eq!(result["isError"], json!(true), "{result:?}");
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["error_type"], json!("InvalidInput"));
+        assert!(
+            payload["message"]
+                .as_str()
+                .unwrap()
+                .contains("not an increase"),
+            "{payload:?}"
+        );
+        assert_eq!(gw.ring_for_agent("admin-agent-2"), Ring::Admin);
+    }
+
+    #[test]
+    fn scope_request_increase_rejected_for_admin_caller_requesting_demotion_to_sandboxed() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        gw.register_agent("admin-agent-3");
+        gw.promote_to_admin("admin-agent-3").unwrap();
+
+        let result = handle_scope_tool(
+            &gw,
+            Some("admin-agent-3"),
+            &json!({ "action": "request_increase", "ring": "sandboxed" }),
+        );
+
+        assert_eq!(result["isError"], json!(true), "{result:?}");
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["error_type"], json!("InvalidInput"));
+        assert!(
+            payload["message"]
+                .as_str()
+                .unwrap()
+                .contains("not an increase"),
+            "{payload:?}"
+        );
+        assert_eq!(gw.ring_for_agent("admin-agent-3"), Ring::Admin);
     }
 }

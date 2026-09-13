@@ -1256,6 +1256,23 @@ mod tests {
         );
     }
 
+    /// The `scope-increase-approval-gate` policy rule depends entirely on
+    /// `redactor.redact("ledgerr_scope.request_increase")` returning that
+    /// action string unchanged (see `check_tool_call_with_tx`'s `dot_action`
+    /// construction). If the redactor ever mangled this constant string, the
+    /// failure mode is fail-open (the engine's default is `Allow`), so this
+    /// invariant gets its own explicit pin rather than relying on it being
+    /// exercised incidentally by other tests.
+    #[test]
+    fn redact_leaves_scope_increase_action_unchanged() {
+        let gw = LedgrrAgtGateway::new("sec-agent").unwrap();
+        let output = gw.redact("ledgerr_scope.request_increase");
+        assert_eq!(
+            output, "ledgerr_scope.request_increase",
+            "scope-increase gate action string must be returned verbatim"
+        );
+    }
+
     /// A credential-like string passed as the action parameter must not panic
     /// and must leave the audit chain intact.
     #[test]

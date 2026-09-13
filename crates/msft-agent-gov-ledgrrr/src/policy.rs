@@ -37,6 +37,10 @@ pub const LEDGERR_CAPABILITIES: &[&str] = &[
 /// matching the `format!("{}.{}", tool, action)` in `check_tool_call`.
 ///
 /// Rules evaluated in priority order (highest first):
+/// NOTE: the underlying engine (`agentmesh-b00t::PolicyEngine::evaluate`) actually matches in
+/// FILE ORDER, first-match-wins — the `priority` field is not consulted for ordering on this
+/// path. Rule position in this YAML is load-bearing; do not reorder rules assuming `priority`
+/// alone controls precedence.
 /// 1. Block shell/system access (priority 100)
 /// 2. Require approval for commit/reverse operations (priority 90)
 /// 3. Require approval for scope-increase requests (priority 85, issue #226)
