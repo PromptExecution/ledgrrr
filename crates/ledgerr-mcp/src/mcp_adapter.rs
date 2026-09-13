@@ -597,6 +597,7 @@ const BUILTIN_TOOL_NAMES: &[&str] = &[
     MANIFEST_TOOL,
     BUDGET_TOOL,
     GCP_BILLING_TOOL,
+    SCOPE_TOOL,
 ];
 
 fn builtin_tool_input_schema(name: &str) -> Value {
@@ -616,6 +617,7 @@ fn builtin_tool_description(name: &str) -> &'static str {
         EVIDENCE_TOOL => "Evidence provenance: trace transactions and identify gaps",
         BUDGET_TOOL => "GPU-training cloud budget reconciliation: AWS, GCP, Azure, HuggingFace Jobs",
         GCP_BILLING_TOOL => "GCP BigQuery Billing Export (FOCUS-conformant) ingestion into ledgerr_focus::CostAndUsageRow",
+        SCOPE_TOOL => "Self-service ring introspection (whoami) and scope-increase requests, governed by AGT policy",
         _ => "Ledgerr MCP tool",
     }
 }

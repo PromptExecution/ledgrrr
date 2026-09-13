@@ -88,7 +88,7 @@ fn sandboxed_ring_sees_only_the_core_group() {
     let names = tool_names(&filtered);
     assert_eq!(
         names,
-        ["ledgerr_schema", "ledgerr_manifest"]
+        ["ledgerr_schema", "ledgerr_manifest", "ledgerr_scope"]
             .into_iter()
             .map(String::from)
             .collect::<BTreeSet<_>>()

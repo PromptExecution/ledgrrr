@@ -311,7 +311,7 @@ fn handle_request(request: Value, agent_id: Option<&str>) -> Option<Value> {
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {
-                    "tools": {}
+                    "tools": { "listChanged": true }
                 },
                 "serverInfo": {
                     "name": "ledgerr-mcp",
@@ -393,6 +393,10 @@ fn handle_request(request: Value, agent_id: Option<&str>) -> Option<Value> {
                 mcp_adapter::GCP_BILLING_TOOL => {
                     let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
                     mcp_adapter::handle_gcp_billing_tool(&arguments)
+                }
+                mcp_adapter::SCOPE_TOOL => {
+                    let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+                    mcp_adapter::handle_scope_tool(global_gateway(), agent_id, &arguments)
                 }
                 "l3dg3rr_list_accounts" => mcp_adapter::handle_list_accounts(global_raw_service()),
                 "l3dg3rr_get_pipeline_status" => {
