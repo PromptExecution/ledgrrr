@@ -1750,6 +1750,43 @@ mod tests {
         gw.promote_to_admin("fresh-agent").unwrap();
         assert_eq!(gw.ring_for_agent("fresh-agent"), Ring::Admin);
     }
+
+    #[test]
+    fn scope_request_increase_requires_approval_for_standard_agent() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        gw.register_agent("standard-agent"); // Ring::Standard by default
+
+        let decision = gw.check_tool_call("standard-agent", "ledgerr_scope", "request_increase");
+        assert!(!decision.allowed);
+        assert!(matches!(
+            decision.policy,
+            PolicyDecision::RequiresApproval(_)
+        ));
+    }
+
+    #[test]
+    fn scope_request_increase_denied_for_unregistered_agent() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+
+        let decision = gw.check_tool_call("never-seen", "ledgerr_scope", "request_increase");
+        assert!(!decision.allowed);
+        assert!(matches!(decision.policy, PolicyDecision::Deny(_)));
+        assert_eq!(decision.ring, Ring::Sandboxed);
+    }
+
+    #[test]
+    fn scope_request_increase_allowed_for_admin_agent() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        gw.register_agent("admin-agent");
+        gw.promote_to_admin("admin-agent").unwrap();
+
+        let decision = gw.check_tool_call("admin-agent", "ledgerr_scope", "request_increase");
+        assert!(
+            decision.allowed,
+            "Admin ring bypasses the policy gate: {decision:?}"
+        );
+        assert!(matches!(decision.policy, PolicyDecision::Allow));
+    }
 }
 
 // ---------------------------------------------------------------------------

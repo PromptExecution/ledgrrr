@@ -20,12 +20,15 @@ pub const APPROVAL_REQUIRED_TOOLS: &[&str] = &["ledgerr_reconciliation", "ledger
 /// below) and are always visible in `tools/list` regardless of the
 /// caller's ring — including an unset/unknown ring.
 ///
-/// Both are read-only, self-describing introspection surfaces (schema
-/// listing, canonical DSL manifest) with no destructive actions, which is
-/// why they're a safe "core group" per issue #222. This does **not** grant
-/// them a call-time bypass — `tools/call` dispatch is unchanged by ring
-/// filtering; only `tools/list` visibility is affected.
-pub const CORE_TOOL_FAMILIES: &[&str] = &["ledgerr_schema", "ledgerr_manifest"];
+/// All three are read-only or minimal-side-effect operations (schema
+/// listing, canonical DSL manifest, scope introspection/request) with no
+/// destructive actions, which is why they're a safe "core group" per issue
+/// #222. This does **not** grant them a call-time bypass — `tools/call`
+/// dispatch is unchanged by ring filtering; only `tools/list` visibility is
+/// affected. `ledgerr_scope` must be core so an unregistered/Sandboxed caller
+/// can always reach `whoami` and `request_increase` for bootstrapping
+/// (issue #226).
+pub const CORE_TOOL_FAMILIES: &[&str] = &["ledgerr_schema", "ledgerr_manifest", "ledgerr_scope"];
 
 fn admin_action_patterns() -> Vec<String> {
     vec![
@@ -272,5 +275,10 @@ mod tests {
         assert_eq!(ring_from_env_str(""), None);
         assert_eq!(ring_from_env_str("superuser"), None);
         assert_eq!(ring_from_env_str("ring0"), None);
+    }
+
+    #[test]
+    fn ledgerr_scope_is_a_core_tool_family() {
+        assert!(CORE_TOOL_FAMILIES.contains(&"ledgerr_scope"));
     }
 }

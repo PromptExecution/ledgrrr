@@ -39,9 +39,10 @@ pub const LEDGERR_CAPABILITIES: &[&str] = &[
 /// Rules evaluated in priority order (highest first):
 /// 1. Block shell/system access (priority 100)
 /// 2. Require approval for commit/reverse operations (priority 90)
-/// 3. Rate-limit ingest operations to 120/min (priority 80)
-/// 4. Rate-limit Xero to 30/min (priority 75)
-/// 5. Allow all read + safe write operations (priority 50)
+/// 3. Require approval for scope-increase requests (priority 85, issue #226)
+/// 4. Rate-limit ingest operations to 120/min (priority 80)
+/// 5. Rate-limit Xero to 30/min (priority 75)
+/// 6. Allow all read + safe write operations (priority 50)
 pub const LEDGERR_POLICY_YAML: &str = r#"
 version: "1.0"
 agent: ledgerr-mcp-server
@@ -63,6 +64,13 @@ policies:
       - "ledgerr_workflow.commit*"
       - "ledgerr_workflow.approve*"
       - "ledgerr_budget.reconcile*"
+    min_approvals: 1
+
+  - name: scope-increase-approval-gate
+    type: approval
+    priority: 85
+    actions:
+      - "ledgerr_scope.request_increase*"
     min_approvals: 1
 
   - name: ingest-rate-limit
