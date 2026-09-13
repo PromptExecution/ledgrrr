@@ -979,6 +979,18 @@ impl LedgrrAgtGateway {
         self.client.trust.get_trust_score(&did)
     }
 
+    /// Returns `agent_id`'s currently assigned execution ring, or
+    /// `Ring::Sandboxed` if it has never been registered. Used by
+    /// `ledgerr-mcp`'s `ledgerr_scope.whoami` action (issue #226) — same
+    /// lookup `check_tool_call_with_tx` already performs internally.
+    pub fn ring_for_agent(&self, agent_id: &str) -> Ring {
+        self.rings
+            .read()
+            .unwrap()
+            .get_ring(agent_id)
+            .unwrap_or(Ring::Sandboxed)
+    }
+
     /// Spawn a sub-agent that shares this gateway's policy and trust config
     /// but has isolated trust score tracking.
     ///
@@ -1717,6 +1729,25 @@ mod tests {
             "duplicate spawn must return SubAgentDuplicate; got: {:?}",
             result
         );
+    }
+
+    #[test]
+    fn ring_for_agent_reports_sandboxed_for_unknown_agent() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        assert_eq!(gw.ring_for_agent("never-seen-agent"), Ring::Sandboxed);
+    }
+
+    #[test]
+    fn ring_for_agent_reports_assigned_ring_after_registration() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        gw.register_agent("fresh-agent");
+        assert_eq!(gw.ring_for_agent("fresh-agent"), Ring::Standard);
+
+        gw.register_agent_at_ring("fresh-agent", Ring::Restricted).unwrap();
+        assert_eq!(gw.ring_for_agent("fresh-agent"), Ring::Restricted);
+
+        gw.promote_to_admin("fresh-agent").unwrap();
+        assert_eq!(gw.ring_for_agent("fresh-agent"), Ring::Admin);
     }
 }
 
