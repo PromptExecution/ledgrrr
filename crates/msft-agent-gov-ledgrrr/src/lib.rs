@@ -28,14 +28,15 @@ use agentmesh::{
         CredentialRedactor, InMemoryAuditSink, McpMetricsCollector, McpSecurityScanner,
         McpToolDefinition, SystemClock,
     },
-    AgentMeshClient, ClientOptions, PolicyDecision, RingEnforcer, TrustConfig,
+    AgentMeshClient, ClientOptions, RingEnforcer, TrustConfig,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use thiserror::Error;
 
 pub use agentmesh::{
-    ClientError, GovernanceResult, LifecycleManager, LifecycleState, Ring, TrustScore, TrustTier,
+    ClientError, GovernanceResult, LifecycleManager, LifecycleState, PolicyDecision, Ring,
+    TrustScore, TrustTier,
 };
 
 #[derive(Debug, Error)]

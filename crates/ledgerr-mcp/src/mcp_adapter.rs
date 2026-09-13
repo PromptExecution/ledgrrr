@@ -261,6 +261,123 @@ pub fn handle_focus_tool(arguments: &Value) -> Value {
     }
 }
 
+pub use crate::contract::SCOPE_TOOL;
+
+pub fn handle_scope_tool(
+    gw: &msft_agent_gov_ledgrrr::LedgrrAgtGateway,
+    agent_id: Option<&str>,
+    arguments: &Value,
+) -> Value {
+    let request = match crate::contract::parse_scope(arguments) {
+        Ok(r) => r,
+        Err(err) => return error_envelope(&err),
+    };
+
+    match request {
+        crate::contract::ScopeArgs::Whoami => handle_scope_whoami(gw, agent_id),
+        crate::contract::ScopeArgs::RequestIncrease { ring } => {
+            handle_scope_request_increase(gw, agent_id, &ring)
+        }
+    }
+}
+
+/// `ledgerr_scope.whoami` — always succeeds. `agent_id: None` (no identity
+/// configured on this transport) reports a fully-null identity rather than
+/// erroring, since there's nothing invalid about the *request* — the
+/// transport just hasn't been given anyone to introspect.
+fn handle_scope_whoami(
+    gw: &msft_agent_gov_ledgrrr::LedgrrAgtGateway,
+    agent_id: Option<&str>,
+) -> Value {
+    use msft_agent_gov_ledgrrr::rings;
+
+    let (ring, granted_families) = match agent_id {
+        Some(id) => {
+            let ring = gw.ring_for_agent(id);
+            let granted: Vec<String> = rings::ring_visible_tool_families(ring)
+                .into_iter()
+                .collect();
+            (Some(ring), granted)
+        }
+        None => (None, Vec::new()),
+    };
+
+    let payload = json!({
+        "agent_id": agent_id,
+        "ring": ring.map(|r| format!("{r:?}")),
+        "granted_families": granted_families,
+        "core_families": rings::CORE_TOOL_FAMILIES,
+    });
+    json!({ "content": [text_content(payload)], "isError": false })
+}
+
+/// `ledgerr_scope.request_increase` — routes through
+/// `LedgrrAgtGateway::check_tool_call` against the
+/// `scope-increase-approval-gate` policy rule (issue #226), not a bespoke
+/// scope-increase engine. Three outcomes:
+/// - No `agent_id` configured on this transport: `InvalidInput` error —
+///   nothing to check_tool_call against.
+/// - `decision.allowed == false`: almost always `RequiresApproval` (the
+///   expected, safe default for a registered caller) — reported as a
+///   non-error "pending_approval" status, since asking is not a mistake.
+///   `Deny` (e.g. an unregistered/Sandboxed caller) is reported as a real
+///   `GovernanceDenied` error.
+/// - `decision.allowed == true`: only reachable today via
+///   `check_tool_call`'s existing Admin-ring bypass (an already-Admin
+///   caller). Actually performs the ring change and reports "granted".
+fn handle_scope_request_increase(
+    gw: &msft_agent_gov_ledgrrr::LedgrrAgtGateway,
+    agent_id: Option<&str>,
+    ring_str: &str,
+) -> Value {
+    use msft_agent_gov_ledgrrr::rings;
+
+    let Some(agent_id) = agent_id else {
+        return error_envelope(&crate::ToolError::InvalidInput(
+            "no caller identity configured — set LEDGERR_MCP_AGENT_ID (stdio) or X-Agent-Id (HTTP) before requesting a scope increase".to_string(),
+        ));
+    };
+
+    let Some(target_ring) = rings::ring_from_env_str(ring_str) else {
+        return error_envelope(&crate::ToolError::InvalidInput(format!(
+            "unknown ring '{ring_str}' — expected admin|standard|restricted|sandboxed"
+        )));
+    };
+
+    let decision = gw.check_tool_call(agent_id, crate::contract::SCOPE_TOOL, "request_increase");
+
+    if !decision.allowed {
+        if let msft_agent_gov_ledgrrr::PolicyDecision::RequiresApproval(reason) = &decision.policy {
+            let payload = json!({
+                "status": "pending_approval",
+                "requested_ring": ring_str,
+                "current_ring": format!("{:?}", decision.ring),
+                "reason": reason,
+            });
+            return json!({ "content": [text_content(payload)], "isError": false });
+        }
+        let reason = decision
+            .reason
+            .unwrap_or_else(|| format!("{:?}", decision.policy));
+        return governance_denied_result(crate::contract::SCOPE_TOOL, &reason);
+    }
+
+    let outcome = if target_ring == msft_agent_gov_ledgrrr::Ring::Admin {
+        gw.promote_to_admin(agent_id)
+            .map(|_| msft_agent_gov_ledgrrr::Ring::Admin)
+    } else {
+        gw.register_agent_at_ring(agent_id, target_ring)
+    };
+
+    match outcome {
+        Ok(assigned_ring) => {
+            let payload = json!({ "status": "granted", "ring": format!("{assigned_ring:?}") });
+            json!({ "content": [text_content(payload)], "isError": false })
+        }
+        Err(e) => error_envelope(&crate::ToolError::Internal(e.to_string())),
+    }
+}
+
 /// Handler for `ledgerr_manifest` — returns the full canonical viz-manifest.
 pub fn handle_manifest_tool(_arguments: &Value) -> Value {
     let map = ledger_core::iso_objects::canonical_viz_dsl_map();
@@ -3966,5 +4083,145 @@ pub fn handle_evidence_tool(service: &TurboLedgerService, arguments: &Value) -> 
                 }),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scope_tool_tests {
+    use super::*;
+    use msft_agent_gov_ledgrrr::{LedgrrAgtGateway, Ring};
+
+    #[test]
+    fn scope_whoami_reports_sandboxed_for_unregistered_agent() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        let result =
+            handle_scope_tool(&gw, Some("brand-new-agent"), &json!({ "action": "whoami" }));
+
+        assert_eq!(result["isError"], json!(false));
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["agent_id"], json!("brand-new-agent"));
+        assert_eq!(payload["ring"], json!("Sandboxed"));
+        assert_eq!(
+            payload["core_families"],
+            json!(["ledgerr_schema", "ledgerr_manifest", "ledgerr_scope"])
+        );
+    }
+
+    #[test]
+    fn scope_whoami_with_no_identity_configured() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        let result = handle_scope_tool(&gw, None, &json!({ "action": "whoami" }));
+
+        assert_eq!(result["isError"], json!(false));
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["agent_id"], json!(null));
+        assert_eq!(payload["ring"], json!(null));
+    }
+
+    #[test]
+    fn scope_whoami_reports_registered_ring_and_families() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        gw.register_agent("known-agent");
+
+        let result = handle_scope_tool(&gw, Some("known-agent"), &json!({ "action": "whoami" }));
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["ring"], json!("Standard"));
+        let granted = payload["granted_families"].as_array().unwrap();
+        assert!(granted.iter().any(|f| f == "ledgerr_documents"));
+    }
+
+    #[test]
+    fn scope_request_increase_pending_for_registered_standard_agent() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        gw.register_agent("standard-agent");
+
+        let result = handle_scope_tool(
+            &gw,
+            Some("standard-agent"),
+            &json!({ "action": "request_increase", "ring": "restricted" }),
+        );
+
+        assert_eq!(
+            result["isError"],
+            json!(false),
+            "pending approval is not a client error: {result:?}"
+        );
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["status"], json!("pending_approval"));
+
+        // Ring must NOT have changed.
+        assert_eq!(gw.ring_for_agent("standard-agent"), Ring::Standard);
+    }
+
+    #[test]
+    fn scope_request_increase_denied_without_registration() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+
+        let result = handle_scope_tool(
+            &gw,
+            Some("never-registered"),
+            &json!({ "action": "request_increase", "ring": "standard" }),
+        );
+
+        assert_eq!(result["isError"], json!(true));
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["error_type"], json!("GovernanceDenied"));
+    }
+
+    #[test]
+    fn scope_request_increase_denied_without_identity() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+
+        let result = handle_scope_tool(
+            &gw,
+            None,
+            &json!({ "action": "request_increase", "ring": "standard" }),
+        );
+
+        assert_eq!(result["isError"], json!(true));
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["error_type"], json!("InvalidInput"));
+    }
+
+    #[test]
+    fn scope_request_increase_rejects_unknown_ring_name() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        gw.register_agent("standard-agent");
+
+        let result = handle_scope_tool(
+            &gw,
+            Some("standard-agent"),
+            &json!({ "action": "request_increase", "ring": "not-a-ring" }),
+        );
+
+        assert_eq!(result["isError"], json!(true));
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["error_type"], json!("InvalidInput"));
+    }
+
+    #[test]
+    fn scope_request_increase_granted_immediately_for_admin_caller() {
+        let gw = LedgrrAgtGateway::new("test-gateway").unwrap();
+        gw.register_agent("admin-agent");
+        gw.promote_to_admin("admin-agent").unwrap();
+
+        let result = handle_scope_tool(
+            &gw,
+            Some("admin-agent"),
+            &json!({ "action": "request_increase", "ring": "restricted" }),
+        );
+
+        assert_eq!(result["isError"], json!(false), "{result:?}");
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["status"], json!("granted"));
+        assert_eq!(gw.ring_for_agent("admin-agent"), Ring::Restricted);
     }
 }
