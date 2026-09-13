@@ -1743,7 +1743,8 @@ mod tests {
         gw.register_agent("fresh-agent");
         assert_eq!(gw.ring_for_agent("fresh-agent"), Ring::Standard);
 
-        gw.register_agent_at_ring("fresh-agent", Ring::Restricted).unwrap();
+        gw.register_agent_at_ring("fresh-agent", Ring::Restricted)
+            .unwrap();
         assert_eq!(gw.ring_for_agent("fresh-agent"), Ring::Restricted);
 
         gw.promote_to_admin("fresh-agent").unwrap();
