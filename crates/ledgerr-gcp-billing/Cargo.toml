@@ -1,0 +1,18 @@
+[package]
+name = "ledgerr-gcp-billing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GCP BigQuery Billing Export (FOCUS-conformant) ingestion into ledgerr_focus::CostAndUsageRow — shells out to the bq CLI, no cloud SDK dependencies."
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+rust_decimal = { workspace = true }
+thiserror = { workspace = true }
+ledgerr-focus = { path = "../ledgerr-focus" }
+
+[lints]
+workspace = true

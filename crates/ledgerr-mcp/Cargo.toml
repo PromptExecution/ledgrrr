@@ -14,6 +14,7 @@ chrono = { workspace = true }
 ledger-core = { version = "=1.10.0", path = "../ledger-core" }
 ufo-types = { path = "../ufo-types" }
 ledgerr-cloud = { path = "../ledgerr-cloud" }
+ledgerr-gcp-billing = { path = "../ledgerr-gcp-billing" }
 ledgerr-focus = { workspace = true }
 ledgerr-mcp-core = { workspace = true }
 ledgerr-xero = { version = "=1.10.0", path = "../ledgerr-xero", optional = true }
