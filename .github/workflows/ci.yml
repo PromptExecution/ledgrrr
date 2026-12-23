@@ -105,7 +105,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
 
       - name: Install pyshacl (required by ledgrrr_validate_process subprocess)
-        run: uv pip install --system pyshacl
+        run: uv pip install --system --break-system-packages pyshacl
 
       - name: Install cargo-nextest (binstall)
         run: |
