@@ -105,7 +105,14 @@ jobs:
         uses: astral-sh/setup-uv@v5
 
       - name: Install pyshacl (required by ledgrrr_validate_process subprocess)
-        run: uv pip install --system pyshacl
+        # ubuntu-24.04 marks /usr as externally-managed (PEP 668), so
+        # `uv pip install --system` aborts. Install into a venv instead and
+        # put its bin on PATH so the pyshacl CLI is resolvable by later steps
+        # (validate_process.rs shells out to `pyshacl`).
+        run: |
+          uv venv "$RUNNER_TEMP/shacl-venv"
+          uv pip install --python "$RUNNER_TEMP/shacl-venv/bin/python" pyshacl
+          echo "$RUNNER_TEMP/shacl-venv/bin" >> "$GITHUB_PATH"
 
       - name: Install cargo-nextest (binstall)
         run: |
