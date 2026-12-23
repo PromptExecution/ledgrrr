@@ -832,7 +832,36 @@ impl TurboLedgerService {
             ))
         })?;
         let fires_on = built_in.fires_on().to_string();
-        self.hsm_hooks.register(built_in.into_hook_fn());
+        let hook_name = request.hook_name.clone();
+        let target = match built_in {
+            hsm::BuiltInHook::OnIngest => hsm::LifecycleState::Normalize,
+            hsm::BuiltInHook::OnValidate => hsm::LifecycleState::Reconcile,
+            hsm::BuiltInHook::OnCommit => hsm::LifecycleState::Summarize,
+        };
+        // Issue #259 integration: hooks register on the project event bus,
+        // which supersedes the former inline HsmHookRegistry. A built-in
+        // fires when a `lifecycle_transition` event's `to` state matches
+        // its target (on_ingest → normalize, on_validate → reconcile,
+        // on_commit → summarize).
+        self.project_event_bus.register(Arc::new(move |event: &crate::event_bus::ProjectEvent| {
+            if event.kind != "lifecycle_transition" {
+                return;
+            }
+            // Bus events carry node tokens ("state.substate"); compare the
+            // state half against this hook's target.
+            let to_token = event.attr("to").unwrap_or("");
+            let to_state = to_token
+                .split('.')
+                .next()
+                .and_then(hsm::LifecycleState::parse);
+            if to_state == Some(target) {
+                tracing::info!(
+                    hook = %hook_name,
+                    to = %to_token,
+                    "lifecycle hook fired"
+                );
+            }
+        }));
         Ok(hsm::RegisterHookResponse {
             registered: true,
             hook_name: request.hook_name,
@@ -1100,7 +1129,13 @@ impl TurboLedgerService {
         hsm.current = resume_node;
         let response = hsm::resume_response(hsm.current, true, Vec::new());
         drop(hsm);
-        self.hsm_hooks.fire(&hsm::TransitionHookEvent { from: from_node, to: resume_node });
+        // Issue #259 integration: resume fires the same `lifecycle_transition`
+        // bus event hsm_transition_tool fires (supersedes the former inline
+        // HsmHookRegistry dispatch).
+        self.project_event_bus.fire(&crate::event_bus::ProjectEvent::lifecycle_transition(
+            &from_node.token(),
+            &resume_node.token(),
+        ));
         self.persist_state()?;
         Ok(response)
     }
