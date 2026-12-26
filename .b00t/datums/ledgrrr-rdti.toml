@@ -1,0 +1,8 @@
+# R&D Tax Incentive schedule transform; procedure in skills/ledgerr-rdti/SKILL.md.
+[datum]
+name = "ledgrrr.rdti-schedule"
+version = "1"
+kind = "binary"
+
+[build]
+recipe = "rdti-schedule"

@@ -1,0 +1,4 @@
+[
+  {"activity_id": "CORE-1", "name": "Synthetic core experiment", "type": "core", "has_hypothesis": true, "has_technical_uncertainty": true, "is_systematic": true},
+  {"activity_id": "SUP-1", "name": "Synthetic test harness", "type": "supporting", "supports": "CORE-1", "has_hypothesis": true, "has_technical_uncertainty": false, "is_systematic": true}
+]

@@ -16,6 +16,7 @@ chrono = { workspace = true }
 rust_decimal = { workspace = true }
 rust_xlsxwriter = { workspace = true }
 calamine = "0.34"
+csv = "1.4"
 thiserror = "2"
 blake3 = "1.8.3"
 regex = "1"

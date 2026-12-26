@@ -1,10 +1,10 @@
 //! AU R&D Tax Incentive types and constraint satisfaction.
 //!
 //! Implements ITAA 1997 Division 355 (R&D Tax Incentive):
-//! - s.355-100: Core and Supporting R&D activities (eligibility criteria)
-//! - s.355-305: R&D expenditure classification
-//! - s.355-100(2): Systematic hypothesis-driven experimental activities
-//! - s.355-100(4): Technical uncertainty requirement
+//! - s.355-25 / s.355-30: core and supporting R&D activities
+//! - s.355-100: entitlement to the tax offset
+//! - s.355-205: notional deductions for R&D expenditure
+//! - s.355-305: notional deductions for decline in value
 //!
 //! Each type implements `Satisfies<AuRdEligibility>` from `ufo-types`,
 //! producing evidence-bearing `SatisfiesResult` values suitable for
@@ -21,10 +21,11 @@ use ufo_types::{
 
 // ─── Constraint markers ────────────────────────────────────────────────────
 
-/// Constraint: ITAA 1997 s.355-100 activity eligibility.
+/// Constraint: ITAA 1997 ss.355-25 and 355-30 activity eligibility.
 ///
-/// Tests: systematic/hypothesis-driven (s.355-100(2)) +
-///        technical uncertainty (s.355-100(4)).
+/// Screens for a systematic, hypothesis-driven progression of work and, for
+/// core activities, an outcome that cannot be known in advance. A screen over
+/// self-declared flags, not a determination; s.355-25(2) exclusions are not tested.
 pub struct AuRdEligibility;
 impl Constraint for AuRdEligibility {}
 
@@ -38,9 +39,9 @@ impl Constraint for AuRdCompliance {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityType {
-    /// Core R&D: hypothesis-driven experiment with technical uncertainty (s.355-100(2)).
+    /// Core R&D: hypothesis-driven experiment with technical uncertainty (s.355-25).
     Core,
-    /// Supporting R&D: directly supports a Core activity (s.355-100(1)(b)).
+    /// Supporting R&D: directly supports a Core activity (s.355-30).
     Supporting,
 }
 
@@ -84,12 +85,12 @@ impl Satisfies<AuRdEligibility> for AuRdActivity {
     fn satisfies(&self, _constraint: &AuRdEligibility) -> SatisfiesResult {
         let node = self.evidence_node();
 
-        // s.355-100(2): must be systematic + hypothesis-driven
+        // s.355-25(1): must be systematic + hypothesis-driven
         if !self.is_systematic || !self.has_hypothesis {
             return SatisfiesResult {
                 disposition: Disposition::Violated {
                     reason: format!(
-                        "Activity '{}' does not satisfy s.355-100(2): \
+                        "Activity '{}' does not satisfy s.355-25(1): \
                          systematic={}, has_hypothesis={}",
                         self.activity_id, self.is_systematic, self.has_hypothesis
                     ),
@@ -100,12 +101,12 @@ impl Satisfies<AuRdEligibility> for AuRdActivity {
             };
         }
 
-        // s.355-100(4): technical uncertainty required for Core activities
+        // s.355-25(1)(a): outcome not knowable in advance (core only)
         if self.activity_type == ActivityType::Core && !self.has_technical_uncertainty {
             return SatisfiesResult {
                 disposition: Disposition::Violated {
                     reason: format!(
-                        "Core activity '{}' does not satisfy s.355-100(4): \
+                        "Core activity '{}' does not satisfy s.355-25(1)(a): \
                          technical uncertainty not established",
                         self.activity_id
                     ),
@@ -132,17 +133,17 @@ impl Satisfies<AuRdEligibility> for AuRdActivity {
 
 // ─── Expenditure ──────────────────────────────────────────────────────────
 
-/// Category of R&D expenditure under s.355-305 ITAA 1997.
+/// Category of R&D expenditure (ITAA 1997 ss.355-205 and 355-305).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExpenditureCategory {
-    /// s.355-305(1)(a): contractor/consultant fees.
+    /// Contractor/consultant fees.
     Contractor,
-    /// s.355-305(1)(b): salary & wages for R&D staff.
+    /// Salary & wages for R&D staff.
     Salary,
-    /// s.355-305(1)(c): feedstock (materials consumed in the R&D process).
+    /// Feedstock (materials consumed in the R&D process).
     Feedstock,
-    /// s.355-305(1)(d): decline in value of R&D equipment.
+    /// Decline in value of R&D equipment.
     DeclineInValue,
     /// Other expenditure directly incurred on R&D activities.
     Other,
@@ -157,11 +158,11 @@ impl ExpenditureCategory {
     /// ITAA 1997 section reference for this expenditure type.
     pub fn section_ref(self) -> &'static str {
         match self {
-            ExpenditureCategory::Contractor => "s.355-305(1)(a)",
-            ExpenditureCategory::Salary => "s.355-305(1)(b)",
-            ExpenditureCategory::Feedstock => "s.355-305(1)(c)",
-            ExpenditureCategory::DeclineInValue => "s.355-305(1)(d)",
-            ExpenditureCategory::Other => "s.355-305 (apportionment required)",
+            ExpenditureCategory::Contractor
+            | ExpenditureCategory::Salary
+            | ExpenditureCategory::Feedstock => "s.355-205",
+            ExpenditureCategory::DeclineInValue => "s.355-305",
+            ExpenditureCategory::Other => "s.355-205 (apportionment required)",
         }
     }
 }
@@ -231,53 +232,198 @@ impl Satisfies<AuRdEligibility> for AuRdExpenditure {
 
 // ─── Offset ────────────────────────────────────────────────────────────────
 
-/// AU R&D Tax Incentive offset calculation.
-///
-/// Offset rates (s.355-100(1)):
-/// - 43.5% for aggregated turnover < AUD 20M (refundable)
-/// - 38.5% for aggregated turnover ≥ AUD 20M (non-refundable)
+/// First and last income years (named by the June they end in) whose rates are
+/// encoded. Reform announced for 1 July 2028 was not law at authoring time.
+pub const SUPPORTED_INCOME_YEARS: std::ops::RangeInclusive<u16> = 2022..=2028;
+
+/// Minimum notional deductions for anything other than RSP and CRC amounts.
+pub fn minimum_notional_deductions() -> Decimal {
+    Decimal::new(20_000, 0)
+}
+
+/// Aggregated turnover at or above which the offset is non-refundable.
+pub fn refundable_turnover_limit() -> Decimal {
+    Decimal::new(20_000_000, 0)
+}
+
+fn expenditure_cap() -> Decimal {
+    Decimal::new(150_000_000, 0)
+}
+
+/// Errors from offset calculation.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AuRdError {
+    #[error("income year {0} is not supported (rates encoded for 2022 to 2028)")]
+    UnsupportedIncomeYear(u16),
+    #[error("{0} must not be negative")]
+    Negative(&'static str),
+    #[error("total expenses must be positive to compute R&D intensity")]
+    NoTotalExpenses,
+    #[error("amount out of range")]
+    Overflow,
+}
+
+/// Start and end dates of a standard (1 July to 30 June) income year.
+pub fn income_year_bounds(income_year: u16) -> Result<(NaiveDate, NaiveDate), AuRdError> {
+    let err = AuRdError::UnsupportedIncomeYear(income_year);
+    if !SUPPORTED_INCOME_YEARS.contains(&income_year) {
+        return Err(err);
+    }
+    let year = i32::from(income_year);
+    match (
+        NaiveDate::from_ymd_opt(year - 1, 7, 1),
+        NaiveDate::from_ymd_opt(year, 6, 30),
+    ) {
+        (Some(start), Some(end)) => Ok((start, end)),
+        _ => Err(err),
+    }
+}
+
+/// Company tax rate that applies to the entity. An input, never inferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanyTaxRate {
+    BaseRateEntity,
+    Standard,
+}
+
+impl CompanyTaxRate {
+    pub fn rate(self) -> Decimal {
+        match self {
+            CompanyTaxRate::BaseRateEntity => Decimal::new(25, 2),
+            CompanyTaxRate::Standard => Decimal::new(30, 2),
+        }
+    }
+}
+
+/// Which offset the entity is entitled to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Entitlement {
+    /// Aggregated turnover under $20m and no exempt-entity control.
+    Refundable,
+    /// Otherwise; the premium depends on R&D intensity.
+    NonRefundable { total_expenses: Decimal },
+}
+
+/// Inputs to [`AuRdOffset::calculate`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OffsetInputs {
+    pub income_year: u16,
+    pub company_tax_rate: CompanyTaxRate,
+    pub entitlement: Entitlement,
+    /// Total notional deductions (schedule label Z).
+    pub notional_deductions: Decimal,
+    /// The part of the total that is RSP expenditure or CRC contributions.
+    pub rsp_crc: Decimal,
+}
+
+/// A slice of notional deductions and the rate applied to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffsetTier {
+    pub amount: Decimal,
+    pub rate: Decimal,
+    pub offset: Decimal,
+}
+
+/// AU R&D Tax Incentive offset (s.355-100).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuRdOffset {
-    /// Total eligible R&D expenditure for the income year.
+    pub income_year: u16,
+    /// Total notional deductions.
     pub total_eligible: Decimal,
-    /// Applicable offset rate (0.435 or 0.385).
-    pub offset_rate: Decimal,
-    /// Estimated offset = total_eligible * offset_rate.
+    /// Deductions that attract the offset after the $20,000 threshold.
+    pub claimable: Decimal,
+    pub tiers: Vec<OffsetTier>,
     pub estimated_offset: Decimal,
-    /// Effective benefit after company tax adjustment.
+    /// Offset less the ordinary deduction forgone at the company tax rate.
     pub effective_benefit: Decimal,
-    /// Whether this is a refundable offset (turnover < AUD 20M).
     pub is_refundable: bool,
+    /// Notional deductions over total expenses; non-refundable only.
+    pub rd_intensity: Option<Decimal>,
 }
 
 impl AuRdOffset {
-    /// Construct and compute derived fields.
-    pub fn new(total_eligible: Decimal, is_refundable: bool) -> Self {
-        let rate_str = if is_refundable { "0.435" } else { "0.385" };
-        let offset_rate = Decimal::from_str_exact(rate_str).expect("static rate");
-        let estimated_offset = total_eligible * offset_rate;
-        // Effective benefit = offset - company tax at 25% * eligible expenditure
-        let company_tax_rate = Decimal::from_str_exact("0.25").expect("static rate");
-        let effective_benefit = estimated_offset - (total_eligible * company_tax_rate);
-        Self {
-            total_eligible,
-            offset_rate,
-            estimated_offset,
-            effective_benefit,
-            is_refundable,
+    pub fn calculate(inputs: &OffsetInputs) -> Result<Self, AuRdError> {
+        income_year_bounds(inputs.income_year)?;
+        let total = inputs.notional_deductions;
+        if total < Decimal::ZERO {
+            return Err(AuRdError::Negative("notional deductions"));
         }
+        if inputs.rsp_crc < Decimal::ZERO {
+            return Err(AuRdError::Negative("RSP and CRC amount"));
+        }
+        let claimable = if total >= minimum_notional_deductions() {
+            total
+        } else {
+            inputs.rsp_crc.min(total)
+        };
+        let company = inputs.company_tax_rate.rate();
+        let capped = claimable.min(expenditure_cap());
+        // (amount, premium over the company rate)
+        let (mut slices, rd_intensity) = match inputs.entitlement {
+            Entitlement::Refundable => (vec![(capped, Decimal::new(185, 3))], None),
+            Entitlement::NonRefundable { total_expenses } => {
+                if total_expenses <= Decimal::ZERO {
+                    return Err(AuRdError::NoTotalExpenses);
+                }
+                let two_percent = total_expenses
+                    .checked_mul(Decimal::new(2, 2))
+                    .ok_or(AuRdError::Overflow)?;
+                let low = capped.min(two_percent);
+                let intensity = total
+                    .checked_div(total_expenses)
+                    .ok_or(AuRdError::Overflow)?;
+                (
+                    vec![
+                        (low, Decimal::new(85, 3)),
+                        (capped - low, Decimal::new(165, 3)),
+                    ],
+                    Some(intensity.round_dp(6).normalize()),
+                )
+            }
+        };
+        slices.push((claimable - capped, Decimal::ZERO));
+
+        let mut tiers = Vec::new();
+        let mut estimated_offset = Decimal::ZERO;
+        for (amount, premium) in slices.into_iter().filter(|(a, _)| *a > Decimal::ZERO) {
+            let rate = company + premium;
+            let offset = amount
+                .checked_mul(rate)
+                .ok_or(AuRdError::Overflow)?
+                .round_dp(2);
+            estimated_offset += offset;
+            tiers.push(OffsetTier {
+                amount,
+                rate,
+                offset,
+            });
+        }
+        let forgone = claimable
+            .checked_mul(company)
+            .ok_or(AuRdError::Overflow)?
+            .round_dp(2);
+        Ok(Self {
+            income_year: inputs.income_year,
+            total_eligible: total,
+            claimable,
+            tiers,
+            estimated_offset,
+            effective_benefit: estimated_offset - forgone,
+            is_refundable: inputs.entitlement == Entitlement::Refundable,
+            rd_intensity,
+        })
     }
 }
 
 impl Satisfies<AuRdCompliance> for AuRdOffset {
     fn satisfies(&self, _constraint: &AuRdCompliance) -> SatisfiesResult {
-        if self.total_eligible <= Decimal::ZERO {
-            return SatisfiesResult::violated("Total eligible expenditure must be positive");
+        if self.claimable <= Decimal::ZERO {
+            return SatisfiesResult::violated("No claimable notional deductions");
         }
-        if self.estimated_offset != self.total_eligible * self.offset_rate {
-            return SatisfiesResult::violated(
-                "estimated_offset inconsistent with total_eligible * offset_rate",
-            );
+        if self.estimated_offset != self.tiers.iter().map(|t| t.offset).sum::<Decimal>() {
+            return SatisfiesResult::violated("estimated_offset inconsistent with its tiers");
         }
         SatisfiesResult::satisfied(0.98, vec![])
     }
@@ -338,7 +484,7 @@ mod tests {
         activity.activity_type = ActivityType::Supporting;
         activity.has_technical_uncertainty = false;
         let result = activity.satisfies(&AuRdEligibility);
-        // Supporting activities don't require s.355-100(4)
+        // Supporting activities don't require technical uncertainty
         assert!(result.disposition.is_satisfied());
     }
 
@@ -358,22 +504,97 @@ mod tests {
         assert!(result.confidence >= 0.9);
     }
 
+    fn inputs(z: Decimal, entitlement: Entitlement) -> OffsetInputs {
+        OffsetInputs {
+            income_year: 2027,
+            company_tax_rate: CompanyTaxRate::BaseRateEntity,
+            entitlement,
+            notional_deductions: z,
+            rsp_crc: Decimal::ZERO,
+        }
+    }
+
+    fn calc(i: OffsetInputs) -> AuRdOffset {
+        AuRdOffset::calculate(&i).expect("valid inputs")
+    }
+
     #[test]
-    fn offset_refundable_43_5() {
-        let offset = AuRdOffset::new(dec!(200_000), true);
+    fn refundable_is_tax_rate_plus_18_5() {
+        let base = calc(inputs(dec!(200_000), Entitlement::Refundable));
+        assert_eq!(base.estimated_offset, dec!(87_000)); // 43.5%
+        assert_eq!(base.effective_benefit, dec!(37_000));
+        assert!(base.satisfies(&AuRdCompliance).disposition.is_satisfied());
+        let mut i = inputs(dec!(200_000), Entitlement::Refundable);
+        i.company_tax_rate = CompanyTaxRate::Standard;
+        assert_eq!(calc(i).estimated_offset, dec!(97_000)); // 48.5%
+    }
+
+    #[test]
+    fn non_refundable_splits_at_two_percent_intensity() {
+        // V = 10m, so 2% = 200k at 33.5% and the remaining 100k at 41.5%.
+        let o = calc(inputs(
+            dec!(300_000),
+            Entitlement::NonRefundable {
+                total_expenses: dec!(10_000_000),
+            },
+        ));
+        assert_eq!(o.estimated_offset, dec!(67_000) + dec!(41_500));
+        assert_eq!(o.rd_intensity, Some(dec!(0.03)));
+    }
+
+    #[test]
+    fn excess_over_150m_gets_company_rate_only() {
+        let o = calc(inputs(dec!(160_000_000), Entitlement::Refundable));
+        assert_eq!(o.estimated_offset, dec!(65_250_000) + dec!(2_500_000));
+    }
+
+    #[test]
+    fn below_20k_only_rsp_and_crc_count() {
+        let mut i = inputs(dec!(19_999.99), Entitlement::Refundable);
+        assert_eq!(calc(i.clone()).estimated_offset, Decimal::ZERO);
+        i.rsp_crc = dec!(1_000);
+        assert_eq!(calc(i).estimated_offset, dec!(435));
         assert_eq!(
-            offset.offset_rate,
-            Decimal::from_str_exact("0.435").unwrap()
+            calc(inputs(dec!(20_000), Entitlement::Refundable)).estimated_offset,
+            dec!(8_700)
         );
-        let expected = dec!(200_000) * Decimal::from_str_exact("0.435").unwrap();
-        assert_eq!(offset.estimated_offset, expected);
-        assert!(offset.satisfies(&AuRdCompliance).disposition.is_satisfied());
+    }
+
+    #[test]
+    fn unsupported_years_and_bad_amounts_are_errors() {
+        for year in [2021, 2029] {
+            let mut i = inputs(dec!(50_000), Entitlement::Refundable);
+            i.income_year = year;
+            assert_eq!(
+                AuRdOffset::calculate(&i).unwrap_err(),
+                AuRdError::UnsupportedIncomeYear(year)
+            );
+        }
+        assert!(AuRdOffset::calculate(&inputs(dec!(-1), Entitlement::Refundable)).is_err());
+        assert!(AuRdOffset::calculate(&inputs(
+            dec!(50_000),
+            Entitlement::NonRefundable {
+                total_expenses: Decimal::ZERO
+            }
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn income_year_runs_july_to_june() {
+        let (start, end) = income_year_bounds(2027).expect("supported");
+        assert_eq!(start.to_string(), "2026-07-01");
+        assert_eq!(end.to_string(), "2027-06-30");
     }
 
     #[test]
     fn expenditure_section_refs() {
-        assert_eq!(ExpenditureCategory::Salary.section_ref(), "s.355-305(1)(b)");
+        assert_eq!(ExpenditureCategory::Salary.section_ref(), "s.355-205");
         assert!(ExpenditureCategory::Contractor.is_directly_eligible());
         assert!(!ExpenditureCategory::Other.is_directly_eligible());
+        assert_eq!(
+            ExpenditureCategory::DeclineInValue.section_ref(),
+            "s.355-305"
+        );
     }
 }

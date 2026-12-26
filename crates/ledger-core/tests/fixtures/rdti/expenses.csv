@@ -1,0 +1,9 @@
+line_id,date,description,amount_ex_gst,kind,basis,percent,activity_id,person,paid_to_associate,paid_date,note
+E1,2026-07-31,Staff pay July,10000.00,salary,hours,,,staff-a,false,,
+E2,2026-08-31,Director pay August,6000.00,salary,hours,,,staff-b,true,2026-08-31,
+E3,2026-09-15,GPU server depreciation,3000.00,decline_in_value,percent,80,CORE-1,,false,,usage log
+E4,2026-10-02,Cloud inference spend,5000.00,other,direct,,CORE-1,,false,,experiment account
+E5,2026-11-20,Contract test harness,8000.00,contractor,direct,,SUP-1,,false,,
+E6,2026-12-05,Office software subscription,1200.00,other,excluded,,,,false,,internal administration
+E7,2027-06-30,Director bonus not yet paid,4000.00,salary,direct,,CORE-1,,true,,
+E8,2027-03-01,Supplier credit,-500.00,other,direct,,CORE-1,,false,,reversal of part of E4

@@ -824,3 +824,10 @@ sysml-owner-live:
 sysml-p2-live:
     SYSML_API_URL="${SYSML_API_URL:-http://127.0.0.1:19000}" \
     cargo test -p ledgrrr-sysml-adapter --test live_roundtrip --locked -- --test-threads=1 --nocapture
+
+# ─── RDTI ────────────────────────────────────────────────────────────────────
+
+# Print the R&D Tax Incentive schedule for a directory of inputs (skills/ledgerr-rdti).
+[no-cd]
+rdti-schedule dir:
+    @cargo run -q --manifest-path "{{justfile_directory()}}/Cargo.toml" -p ledger-core --bin rdti_schedule -- "{{dir}}"
