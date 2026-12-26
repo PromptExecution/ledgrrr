@@ -385,7 +385,7 @@ impl HasVisualization for AuRdActivity {
 if eligible.confidence >= 0.9 { route_to_offset(activity) }
 else { flag("low_rd_confidence") }"#,
             ),
-            description: "ITAA 1997 s.355-100 R&D activity — systematic hypothesis + technical uncertainty check",
+            description: "ITAA 1997 s.355-25 R&D activity — systematic hypothesis + technical uncertainty check",
         }
     }
 }
@@ -396,11 +396,11 @@ impl HasVisualization for AuRdOffset {
             semantic_type: SemanticType::Result,
             z_layer: ZLayer::Constraint,
             rhai_dsl: RhaiDsl::new(
-                r#"let offset = rd_offset.calculate(eligible_expenditure, rate);
-emit_offset_claim(offset.amount, offset.tax_year);"#,
+                r#"let offset = AuRdOffset.calculate(offset_inputs);
+emit_offset_claim(offset.estimated_offset, offset.income_year);"#,
             ),
             description:
-                "ITAA 1997 s.355-305 R&D offset — calculated tax offset from eligible expenditure",
+                "ITAA 1997 s.355-100 R&D offset — calculated tax offset from eligible expenditure",
         }
     }
 }

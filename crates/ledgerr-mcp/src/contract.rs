@@ -734,9 +734,11 @@ pub enum TaxArgs {
         accounts: Vec<FbarAccountInput>,
     },
     // ── Tax-Lawyer Platform actions (gh#516) ──────────────────────────────
-    /// Check AU R&D activity eligibility under ITAA 1997 s.355-100.
+    /// Screen an AU R&D activity against ITAA 1997 ss.355-25 and 355-30.
     AuRdCheckEligibility {
         lei: String,
+        /// Year the income year ends in, e.g. 2027 for 1 July 2026 to 30 June 2027.
+        income_year: u16,
         activity_id: String,
         activity_name: String,
         has_hypothesis: bool,
@@ -744,18 +746,27 @@ pub enum TaxArgs {
         is_systematic: bool,
         is_core: bool,
     },
-    /// Classify AU R&D expenditure under s.355-305.
+    /// Classify AU R&D expenditure under ss.355-205 and 355-305.
     AuRdClassifyExpenditure {
         lei: String,
         tx_id: String,
         category: String,
         amount_aud: String,
+        /// Date incurred, YYYY-MM-DD.
+        date: String,
     },
     /// Calculate AU R&D Tax Incentive offset for an income year.
     AuRdCalculateOffset {
         lei: String,
+        income_year: u16,
         total_eligible_aud: String,
+        base_rate_entity: bool,
         is_refundable: bool,
+        /// Required when not refundable.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total_expenses_aud: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rsp_crc_aud: Option<String>,
     },
     /// Apply the IRC § 41(d) 4-part test for a US R&D activity.
     UsRdcFourPartTestCheck {

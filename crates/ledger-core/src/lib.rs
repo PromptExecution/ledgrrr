@@ -41,3 +41,4 @@ pub use render::GraphRenderer;
 mod integration_tests;
 pub use ufo_types::{Currency, Lei, Satisfies, SatisfiesResult};
 pub mod au_rd;
+pub mod au_rdti_schedule;

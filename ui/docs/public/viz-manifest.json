@@ -2721,7 +2721,7 @@
             }
           ]
         },
-        "description": "ITAA 1997 s.355-100 R&D activity — systematic hypothesis + technical uncertainty check"
+        "description": "ITAA 1997 s.355-25 R&D activity — systematic hypothesis + technical uncertainty check"
       }
     },
     {
@@ -2730,7 +2730,7 @@
         "semantic_type": "result",
         "z_layer": "Constraint",
         "rhai_dsl": {
-          "source": "let offset = rd_offset.calculate(eligible_expenditure, rate);\nemit_offset_claim(offset.amount, offset.tax_year);",
+          "source": "let offset = AuRdOffset.calculate(offset_inputs);\nemit_offset_claim(offset.estimated_offset, offset.income_year);",
           "symbols": [
             {
               "kind": "Keyword",
@@ -2750,7 +2750,7 @@
             },
             {
               "kind": "Variable",
-              "name": "rd_offset",
+              "name": "AuRdOffset",
               "span": {
                 "line": 1,
                 "col": 14
@@ -2761,23 +2761,15 @@
               "name": "calculate",
               "span": {
                 "line": 1,
-                "col": 24
+                "col": 25
               }
             },
             {
               "kind": "Variable",
-              "name": "eligible_expenditure",
+              "name": "offset_inputs",
               "span": {
                 "line": 1,
-                "col": 34
-              }
-            },
-            {
-              "kind": "Variable",
-              "name": "rate",
-              "span": {
-                "line": 1,
-                "col": 56
+                "col": 35
               }
             },
             {
@@ -2798,7 +2790,7 @@
             },
             {
               "kind": "Variable",
-              "name": "amount",
+              "name": "estimated_offset",
               "span": {
                 "line": 2,
                 "col": 26
@@ -2809,20 +2801,20 @@
               "name": "offset",
               "span": {
                 "line": 2,
-                "col": 34
+                "col": 44
               }
             },
             {
               "kind": "Variable",
-              "name": "tax_year",
+              "name": "income_year",
               "span": {
                 "line": 2,
-                "col": 41
+                "col": 51
               }
             }
           ]
         },
-        "description": "ITAA 1997 s.355-305 R&D offset — calculated tax offset from eligible expenditure"
+        "description": "ITAA 1997 s.355-100 R&D offset — calculated tax offset from eligible expenditure"
       }
     },
     {
