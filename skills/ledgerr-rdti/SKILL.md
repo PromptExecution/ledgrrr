@@ -54,6 +54,7 @@ jq -r '.lines[] | [.line_id,.date,.kind,.amount,.included,.excluded,.schedule_it
 
 ## Limits
 
+- Out of scope: a Xero export adapter. Expense lines are annotated by hand; an adapter needs a sample of the organisation's own Account Transactions export to build and test against.
 - Income years 2022 to 2028 only; standard 30 June year ends only.
 - Changes announced for 1 July 2028 (including ending offsets for supporting activities) were not law when written [A5].
 - The eligibility screen checks self-declared flags. It does not test the s.355-25(2) exclusions; check them, including software built for internal administration.
