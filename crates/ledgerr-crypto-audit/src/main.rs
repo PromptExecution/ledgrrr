@@ -40,7 +40,7 @@ enum Command {
         out_dir: PathBuf,
         #[arg(long)]
         sign_key: Option<PathBuf>,
-        /// Previous attestation.json, to chain to.
+        /// Previous attestation.json, to chain to; its .sig must be beside it.
         #[arg(long, requires = "sign_key")]
         previous: Option<PathBuf>,
         /// Exit 2 unless every charge is compliant or not applicable.
@@ -81,6 +81,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn read(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()).into())
+}
+
+/// A statement and the `.sig` beside it.
+fn read_signed(statement: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
+    Ok((read(statement)?, read(&statement.with_extension("sig"))?))
 }
 
 impl Config {
@@ -134,21 +139,9 @@ fn run(command: Command) -> Result<ExitCode> {
                 as_of,
             )?;
             let report_bytes = serde_json::to_vec_pretty(&report)?;
-            let signed = match &sign_key {
-                None => None,
-                Some(key) => {
-                    let previous = previous.as_deref().map(read).transpose()?;
-                    let subject = attest::Subject {
-                        feed: &feed,
-                        register: &register,
-                        policy: &policy,
-                        report: &report_bytes,
-                        previous: previous.as_deref(),
-                    };
-                    Some(attest::attest(&attest::load_key(key)?, subject, &report)?)
-                }
-            };
+            let markdown = report.to_markdown();
             let graph = evidence::build(&report, &feed, &policy)?;
+            let key = sign_key.as_deref().map(attest::load_key).transpose()?;
 
             let out = |name: &str| out_dir.join(name);
             if out("attestation.json").exists() {
@@ -160,9 +153,20 @@ fn run(command: Command) -> Result<ExitCode> {
             }
             std::fs::create_dir_all(&out_dir)?;
             std::fs::write(out("report.json"), &report_bytes)?;
-            std::fs::write(out("report.md"), report.to_markdown())?;
+            std::fs::write(out("report.md"), &markdown)?;
             EvidenceStore::new(out("evidence.json")).save(&graph)?;
-            if let Some((statement, signature)) = signed {
+            if let Some(key) = key {
+                let previous = previous.as_deref().map(read_signed).transpose()?;
+                let subject = attest::Subject {
+                    feed: &feed,
+                    register: &register,
+                    policy: &policy,
+                    report: &report_bytes,
+                    markdown: markdown.as_bytes(),
+                    evidence: &read(&out("evidence.json"))?,
+                    previous: previous.as_ref().map(|(s, sig)| (&s[..], &sig[..])),
+                };
+                let (statement, signature) = attest::attest(&key, subject, &report)?;
                 std::fs::write(out("attestation.sig"), signature)?;
                 std::fs::write(out("attestation.json"), statement)?;
             }
@@ -182,23 +186,30 @@ fn run(command: Command) -> Result<ExitCode> {
             previous,
         } => {
             let (register, policy) = config.read()?;
-            let previous = previous.as_deref().map(read).transpose()?;
+            let previous = previous.as_deref().map(read_signed).transpose()?;
+            let (statement, signature) = read_signed(&out_dir.join("attestation.json"))?;
+            let report = read(&out_dir.join("report.json"))?;
             let statement = attest::verify(
-                &read(&out_dir.join("attestation.json"))?,
-                &read(&out_dir.join("attestation.sig"))?,
+                &statement,
+                &signature,
                 &attest::parse_public_key(&String::from_utf8(read(&public_key)?)?)?,
                 attest::Subject {
                     feed: &read(&feed)?,
                     register: &register,
                     policy: &policy,
-                    report: &read(&out_dir.join("report.json"))?,
-                    previous: previous.as_deref(),
+                    report: &report,
+                    markdown: &read(&out_dir.join("report.md"))?,
+                    evidence: &read(&out_dir.join("evidence.json"))?,
+                    previous: previous.as_ref().map(|(s, sig)| (&s[..], &sig[..])),
                 },
             )?;
             println!(
                 "verified: policy {} {}, as of {}",
                 statement.policy_id, statement.policy_version, statement.as_of
             );
+            // Verified is not compliant: say which one was signed.
+            let report: serde_json::Value = serde_json::from_slice(&report)?;
+            println!("{}", report["headline"].as_str().unwrap_or_default());
         }
         Command::Tags { config, as_of } => {
             let (register, policy) = config.read()?;

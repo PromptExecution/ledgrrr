@@ -57,8 +57,9 @@ fn audit_crypto_returns_verdicts_and_fires_one_event_per_asset() {
         }
     }));
 
+    std::env::set_var("LEDGRRR_AUDIT_DIR", dir.path());
     let arguments = json!({
-        "action": "audit_crypto", "feed": path("feed.jsonl"),
+        "action": "audit_crypto", "feed": "feed.jsonl",
         "register": path("register.toml"), "as_of": "2026-12-27"
     });
     let mut files: Vec<_> = std::fs::read_dir(dir.path())
@@ -88,6 +89,17 @@ fn audit_crypto_returns_verdicts_and_fires_one_event_per_asset() {
         ProjectEvent::crypto_verdict("tax", "none", "not_applicable", "2026-12-27"),
     ];
     assert_eq!(*events.lock().expect("lock"), expected);
+
+    // Nothing outside the audit directory is read, whether or not it exists.
+    for outside in ["/etc/passwd", "../nowhere", "/dev/zero"] {
+        let mut escape = arguments.clone();
+        escape["feed"] = json!(outside);
+        let (error, failed) = call(&service, escape);
+        assert!(
+            failed && error.to_string().contains("LEDGRRR_AUDIT_DIR"),
+            "{error}"
+        );
+    }
 
     // A bad request is an error, and fires no verdicts.
     let mut bad = arguments;

@@ -966,7 +966,7 @@ pub enum FocusArgs {
     },
     /// Judge every charge in a FOCUS feed against a post-quantum cryptography policy.
     /// Read-only: writes nothing and never signs. Fires one `crypto_verdict` project event per
-    /// register asset.
+    /// register asset. Paths are below `LEDGRRR_AUDIT_DIR` (default `~/.local/share/ledgrrr/audit`).
     #[serde(rename = "audit_crypto")]
     AuditCrypto {
         /// Path to a JSONL feed, one FOCUS row per line.

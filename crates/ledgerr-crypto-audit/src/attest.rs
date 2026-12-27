@@ -27,6 +27,8 @@ pub struct Statement {
     pub register_sha384: String,
     pub policy_sha384: String,
     pub report_sha384: String,
+    pub markdown_sha384: String,
+    pub evidence_sha384: String,
     pub previous_sha384: Option<String>,
 }
 
@@ -37,8 +39,11 @@ pub struct Subject<'a> {
     pub register: &'a [u8],
     pub policy: &'a [u8],
     pub report: &'a [u8],
-    /// Previous attestation, or `None` for the first in a chain.
-    pub previous: Option<&'a [u8]>,
+    pub markdown: &'a [u8],
+    pub evidence: &'a [u8],
+    /// Previous statement and its signature, or `None` for the first in a chain. The same key must have
+    /// signed it, so a new key starts a new chain.
+    pub previous: Option<(&'a [u8], &'a [u8])>,
 }
 
 fn err(why: impl std::fmt::Display) -> AuditError {
@@ -55,9 +60,7 @@ pub fn attest(
     subject: Subject<'_>,
     report: &AuditReport,
 ) -> Result<(Vec<u8>, Vec<u8>), AuditError> {
-    if let Some(previous) = subject.previous {
-        parse(previous).map_err(|e| err(format!("--previous: {e}")))?;
-    }
+    check_previous(subject, key.public_key().as_ref())?;
     let statement = serde_json::to_vec_pretty(&Statement {
         schema: SCHEMA,
         signature_algorithm: "ML-DSA-87".into(),
@@ -69,7 +72,9 @@ pub fn attest(
         register_sha384: sha384_hex(subject.register),
         policy_sha384: sha384_hex(subject.policy),
         report_sha384: sha384_hex(subject.report),
-        previous_sha384: subject.previous.map(sha384_hex),
+        markdown_sha384: sha384_hex(subject.markdown),
+        evidence_sha384: sha384_hex(subject.evidence),
+        previous_sha384: subject.previous.map(|(statement, _)| sha384_hex(statement)),
     })?;
     let mut signature = vec![0; ML_DSA_87_SIGNING.signature_len()];
     let len = key
@@ -77,6 +82,25 @@ pub fn attest(
         .map_err(|_| err("signing failed"))?;
     signature.truncate(len);
     Ok((statement, signature))
+}
+
+fn check_signature(
+    statement: &[u8],
+    signature: &[u8],
+    public_key: &[u8],
+) -> Result<(), AuditError> {
+    UnparsedPublicKey::new(&ML_DSA_87, public_key)
+        .verify(&message(statement), signature)
+        .map_err(|_| err("signature does not verify with this public key"))
+}
+
+fn check_previous(subject: Subject<'_>, public_key: &[u8]) -> Result<(), AuditError> {
+    let Some((statement, signature)) = subject.previous else {
+        return Ok(());
+    };
+    check_signature(statement, signature, public_key)
+        .and_then(|()| parse(statement).map(drop))
+        .map_err(|e| err(format!("previous {e}")))
 }
 
 fn parse(statement: &[u8]) -> Result<Statement, AuditError> {
@@ -94,21 +118,23 @@ pub fn verify(
     public_key: &[u8],
     subject: Subject<'_>,
 ) -> Result<Statement, AuditError> {
-    UnparsedPublicKey::new(&ML_DSA_87, public_key)
-        .verify(&message(statement), signature)
-        .map_err(|_| err("signature does not verify with this public key"))?;
+    check_signature(statement, signature, public_key)?;
+    check_previous(subject, public_key)?;
     let parsed = parse(statement)?;
     for (name, claimed, bytes) in [
         ("feed", &parsed.feed_sha384, subject.feed),
         ("register", &parsed.register_sha384, subject.register),
         ("policy", &parsed.policy_sha384, subject.policy),
         ("report", &parsed.report_sha384, subject.report),
+        ("markdown", &parsed.markdown_sha384, subject.markdown),
+        ("evidence", &parsed.evidence_sha384, subject.evidence),
     ] {
         if *claimed != sha384_hex(bytes) {
             return Err(err(format!("{name} is not the file that was attested")));
         }
     }
-    match (&parsed.previous_sha384, subject.previous.map(sha384_hex)) {
+    let previous = subject.previous.map(|(statement, _)| sha384_hex(statement));
+    match (&parsed.previous_sha384, previous) {
         (Some(_), None) => Err(err(
             "names a previous attestation; supply it with --previous",
         )),

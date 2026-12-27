@@ -35,10 +35,11 @@ ledgrrr-crypto-audit scan-lock Cargo.lock
 ```
 
 The out-dir gets `report.json`, `report.md`, `evidence.json` (an arc-kit-au graph) and, when signed,
-`attestation.json` and `attestation.sig`. The signature covers the feed, register, policy and
-`report.json`; `report.md` and `evidence.json` are views that anyone can rebuild from those inputs.
+`attestation.json` and `attestation.sig`. The signature covers the feed, register,
+policy and all three output files. A chain uses one key; a new key starts a new chain.
 
-Agents get the same audit, unsigned, from the `ledgerr_focus` tool's `audit_crypto` action.
+Agents get the same audit, unsigned, from the `ledgerr_focus` tool's `audit_crypto` action. It reads
+only files below `LEDGRRR_AUDIT_DIR` (default `~/.local/share/ledgrrr/audit`).
 
 ## Register
 
@@ -48,7 +49,7 @@ schema = 1
 [[asset]]                     # the first asset whose patterns all match a charge wins
 id = "artifact-signing"
 product = "platform"
-match = { ServiceName = "(?i)^(trusted|artifact) signing$" }  # FOCUS column or tag = regex
+match = { ServiceName = "(?i)^(trusted|artifact) signing$" }  # FOCUS column or `"tag:name"` = regex
 [[asset.use]]
 purpose = "code-signing"
 algorithm = "RSA-4096"

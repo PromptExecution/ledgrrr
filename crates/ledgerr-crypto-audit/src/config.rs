@@ -95,6 +95,10 @@ impl Register {
             for (key, pattern) in asset.matches {
                 let regex = Regex::new(&pattern)
                     .map_err(|e| AuditError::Register(format!("asset `{}`: {e}", asset.id)))?;
+                if regex.is_match("") {
+                    let why = format!("asset `{}`: `{key}` pattern matches empty text", asset.id);
+                    return Err(AuditError::Register(why));
+                }
                 matches.push((key, regex));
             }
             assets.push(Asset {
@@ -107,12 +111,14 @@ impl Register {
         Ok(Self { assets })
     }
 
-    /// First asset whose patterns all match. `lookup` returns a column or tag; missing is empty text,
-    /// as in cloudtally's tags.toml.
-    pub fn find(&self, lookup: impl Fn(&str) -> String) -> Option<usize> {
-        self.assets
-            .iter()
-            .position(|a| a.matches.iter().all(|(key, re)| re.is_match(&lookup(key))))
+    /// First asset whose patterns all match. A missing column or tag never matches, so a mistyped key
+    /// leaves the charge unassessed.
+    pub fn find(&self, lookup: impl Fn(&str) -> Option<String>) -> Option<usize> {
+        self.assets.iter().position(|a| {
+            a.matches
+                .iter()
+                .all(|(key, re)| lookup(key).is_some_and(|text| re.is_match(&text)))
+        })
     }
 }
 
@@ -125,6 +131,9 @@ pub struct Policy {
     pub max_evidence_age_days: u32,
     #[serde(default, rename = "deadline")]
     pub deadlines: Vec<Deadline>,
+    /// Of the file's exact bytes. Two policies can share an id and version, but not this.
+    #[serde(skip)]
+    pub sha384: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,7 +156,7 @@ pub struct DeadlineRef {
 
 impl Policy {
     pub fn load(bytes: &[u8]) -> Result<Self, AuditError> {
-        let policy: Self = parse_toml(bytes).map_err(AuditError::Policy)?;
+        let mut policy: Self = parse_toml(bytes).map_err(AuditError::Policy)?;
         if policy.id.trim().is_empty() || policy.version.trim().is_empty() {
             return Err(AuditError::Policy("id and version are required".into()));
         }
@@ -166,6 +175,7 @@ impl Policy {
                 a.name
             )));
         }
+        policy.sha384 = crate::sha384_hex(bytes);
         Ok(policy)
     }
 

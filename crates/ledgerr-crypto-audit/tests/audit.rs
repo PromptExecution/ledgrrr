@@ -26,7 +26,7 @@ checked = "2026-12-01"
 [[asset]]
 id = "pq-signing"
 product = "platform"
-match = { ServiceName = "^PQ Signing$", team = "^core$" }
+match = { ServiceName = "^PQ Signing$", "tag:team" = "^core$" }
 [[asset.use]]
 purpose = "code-signing"
 algorithm = "ML-DSA-87"
@@ -213,6 +213,15 @@ fn feed_lines_that_do_not_map_are_errors_naming_the_line() {
             "ServiceProviderName",
         ),
         (with("BilledCost", json!(1.1)), "must be a string"),
+        (with("BillingCurrency", json!("usd")), "upper case"),
+        (
+            good.to_string().replacen('{', "{\"BilledCost\":\"9\",", 1),
+            "appears twice",
+        ),
+        (
+            with("Tags", json!({"a": "1"})).replace("\"a\":", "\"a\":\"2\",\"a\":"),
+            "appears twice",
+        ),
         (with("Tags", json!("team=core")), "Tags"),
     ] {
         let error = read_feed(format!("{good}\n{bad}\n{good}\n").as_bytes())
@@ -249,6 +258,10 @@ fn register_and_policy_load_errors() {
         (
             format!("schema = 1\n{asset}{used}").replace("ServiceName = \"x\"", ""),
             "every charge",
+        ),
+        (
+            format!("schema = 1\n{asset}{used}").replace("\"x\"", "\".*\""),
+            "empty text",
         ),
         (format!("schema = 1\n{asset}"), "needs either"),
         (
@@ -471,12 +484,14 @@ fn attestation_detects_tampering_with_every_part() {
         register: REGISTER.as_bytes(),
         policy: DEFAULT_POLICY,
         report: &report_bytes,
+        markdown: b"# report",
+        evidence: b"{}",
         previous: None,
     };
     let (statement1, signature1) = attest::attest(&key, first, &report).unwrap();
     assert!(attest::verify(&statement1, &signature1, &public, first).is_ok());
     let second = Subject {
-        previous: Some(&statement1),
+        previous: Some((&statement1, &signature1)),
         ..first
     };
     let (statement, signature) = attest::attest(&key, second, &report).unwrap();
@@ -532,12 +547,32 @@ fn attestation_detects_tampering_with_every_part() {
             },
         ),
         (
-            "chain",
+            "markdown",
             &statement,
             &signature,
             &public,
             Subject {
-                previous: Some(x),
+                markdown: x,
+                ..second
+            },
+        ),
+        (
+            "evidence",
+            &statement,
+            &signature,
+            &public,
+            Subject {
+                evidence: x,
+                ..second
+            },
+        ),
+        (
+            "previous attestation",
+            &statement,
+            &signature,
+            &public,
+            Subject {
+                previous: Some((x, &signature1)),
                 ..second
             },
         ),
@@ -583,4 +618,59 @@ fn public_key_file_is_not_a_private_key() {
     #[cfg(unix)]
     std::fs::set_permissions(&public, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     assert!(attest::load_key(&public).is_err());
+}
+
+#[test]
+fn a_tag_cannot_stand_in_for_a_column_and_a_mistyped_key_matches_nothing() {
+    let register = REGISTER.replace("ChargeCategory", "ResourceType");
+    let spoof = feed(&[row("Mystery", "Tax", "1", json!({"ResourceType": "Tax"}))]);
+    let report = run_audit(&spoof, &register, "2026-12-27");
+    assert_eq!(report.charges[0].verdict, Verdict::Unassessed);
+}
+
+#[test]
+fn a_charge_after_the_as_of_date_is_an_error() {
+    let charges = read_feed(mixed_feed().as_bytes()).unwrap();
+    let register = Register::load(REGISTER.as_bytes()).unwrap();
+    let policy = Policy::load(DEFAULT_POLICY).unwrap();
+    let error = audit(&charges, &register, &policy, "2026-12-01".parse().unwrap());
+    assert!(error.unwrap_err().to_string().contains("as-of"));
+}
+
+#[test]
+fn offsets_prepayment_repeats_and_the_policy_file_stay_visible() {
+    let mut prepaid = row("Mystery", "Usage", "0", json!({}));
+    prepaid["EffectiveCost"] = json!("50");
+    let charge = row("Artifact Signing", "Usage", "100", json!({}));
+    let credit = row("Artifact Signing", "Credit", "-100", json!({}));
+    let feed = feed(&[charge.clone(), credit, prepaid, charge]);
+    let report = run_audit(&feed, REGISTER, "2026-12-27");
+    let usd = &report.currencies[0];
+    assert_eq!(usd.charges_by_verdict[&Verdict::NonCompliant], 3);
+    assert_eq!(
+        usd.gross_by_verdict[&Verdict::NonCompliant].to_string(),
+        "300"
+    );
+    assert_eq!(usd.coverage_percent.unwrap().to_string(), "85.71");
+    assert_eq!(report.repeated_lines, [4]);
+    let markdown = report.to_markdown();
+    assert!(markdown.contains("Warning: 1 feed lines repeat"));
+    assert!(markdown.contains(&report.policy_sha384) && report.policy_sha384.len() == 96);
+}
+
+#[test]
+fn the_report_does_not_blame_an_approved_algorithm() {
+    let approved = r#"
+[[asset.use]]
+purpose = "digest"
+algorithm = "SHA-384"
+evidence = "https://example.com/sha384"
+checked = "2026-12-01"
+[[asset]]
+id = "pq-signing""#;
+    let register = REGISTER.replace("[[asset]]\nid = \"pq-signing\"", approved.trim_start());
+    let markdown = run_audit(&mixed_feed(), &register, "2026-12-27").to_markdown();
+    assert!(markdown.contains("code-signing: RSA-4096"), "{markdown}");
+    assert!(markdown.contains("code-signing: ML-DSA-87"), "{markdown}");
+    assert!(!markdown.contains("digest: SHA-384"), "{markdown}");
 }

@@ -41,8 +41,8 @@ fn every_vulnerable_crate_in_cargo_lock_is_registered() {
         .iter()
         .filter(|f| {
             let lookup = |key: &str| match key {
-                "cargo-crate" => f.krate.clone(),
-                _ => String::new(),
+                "cargo-crate" => Some(f.krate.clone()),
+                _ => None,
             };
             register.find(lookup).is_none()
         })

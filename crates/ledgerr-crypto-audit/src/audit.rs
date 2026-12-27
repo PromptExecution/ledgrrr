@@ -131,15 +131,20 @@ pub fn assess(asset: &Asset, policy: &Policy, as_of: NaiveDate) -> Assessment {
     }
 }
 
-/// Billed cost of a group of charges in one currency.
+/// The charges in one currency.
 #[derive(Debug, Clone, Serialize)]
 pub struct CurrencySummary {
     pub currency: String,
     pub charges: usize,
     pub billed: Decimal,
+    pub effective: Decimal,
     pub by_verdict: BTreeMap<Verdict, Decimal>,
-    /// Share of absolute billed cost with a verdict other than `unassessed`, rounded down.
-    /// `None` when nothing was billed.
+    pub charges_by_verdict: BTreeMap<Verdict, usize>,
+    /// Like `by_verdict`, but a credit does not cancel the charge it offsets, and a prepaid charge that
+    /// bills 0 counts at its effective cost: the larger of |billed| and |effective| per charge.
+    pub gross_by_verdict: BTreeMap<Verdict, Decimal>,
+    /// Share of gross cost with a verdict other than `unassessed`, rounded down.
+    /// `None` when nothing was spent.
     pub coverage_percent: Option<Decimal>,
 }
 
@@ -170,6 +175,7 @@ pub struct ChargeRow {
     pub service: String,
     pub currency: String,
     pub billed: Decimal,
+    pub effective: Decimal,
     /// `None` when no register asset matches.
     pub asset: Option<String>,
     pub verdict: Verdict,
@@ -184,6 +190,11 @@ pub struct AuditReport {
     pub as_of: NaiveDate,
     pub policy_id: String,
     pub policy_version: String,
+    pub policy_sha384: String,
+    /// First and last charge date in the feed.
+    pub period: Option<(NaiveDate, NaiveDate)>,
+    /// Lines identical to an earlier one. They count, but may be a double import.
+    pub repeated_lines: Vec<usize>,
     pub headline: String,
     /// True only when there are charges and every one is compliant or not applicable.
     pub satisfied: bool,
@@ -221,6 +232,12 @@ pub fn audit(
 
     for charge in charges {
         let (row, billed) = (&charge.row, charge.row.billed_cost);
+        if row.charge_period_start.date_naive() > as_of {
+            return Err(AuditError::Feed {
+                line: charge.line,
+                reason: format!("the charge starts after the as-of date {as_of}"),
+            });
+        }
         let currency = row.billing_currency.clone();
         let mut asset = register
             .find(|key| charge.lookup(key))
@@ -259,6 +276,7 @@ pub fn audit(
             service: row.service_name.clone(),
             currency,
             billed,
+            effective: row.effective_cost,
             asset: asset.map(|a| a.id.clone()),
             verdict,
             tag_conflict,
@@ -284,11 +302,21 @@ pub fn audit(
             .then(b.billed.abs().cmp(&a.billed.abs()))
     });
 
+    let dates = charges
+        .iter()
+        .map(|c| c.row.charge_period_start.date_naive());
     Ok(AuditReport {
         engine: format!("ledgrrr-crypto-audit {}", env!("CARGO_PKG_VERSION")),
         as_of,
         policy_id: policy.id.clone(),
         policy_version: policy.version.clone(),
+        policy_sha384: policy.sha384.clone(),
+        period: dates.clone().min().zip(dates.max()),
+        repeated_lines: charges
+            .iter()
+            .filter(|c| c.repeated)
+            .map(|c| c.line)
+            .collect(),
         headline: headline(&rows, policy, as_of),
         satisfied: !rows.is_empty() && rows.iter().all(|r| satisfies(r.verdict)),
         currencies: summarize(&rows)?,
@@ -303,44 +331,51 @@ fn satisfies(verdict: Verdict) -> bool {
 }
 
 fn summarize(rows: &[ChargeRow]) -> Result<Vec<CurrencySummary>, AuditError> {
-    // Per currency: summary, absolute billed, absolute billed that is assessed.
-    let mut all: BTreeMap<&str, (CurrencySummary, Decimal, Decimal)> = BTreeMap::new();
+    let mut all: BTreeMap<&str, CurrencySummary> = BTreeMap::new();
     for row in rows {
-        let (summary, absolute, assessed) = all.entry(&row.currency).or_insert_with(|| {
-            let empty = CurrencySummary {
-                currency: row.currency.clone(),
-                charges: 0,
-                billed: Decimal::ZERO,
-                by_verdict: Verdict::ALL.map(|v| (v, Decimal::ZERO)).into(),
-                coverage_percent: None,
-            };
-            (empty, Decimal::ZERO, Decimal::ZERO)
+        let summary = all.entry(&row.currency).or_insert_with(|| CurrencySummary {
+            currency: row.currency.clone(),
+            charges: 0,
+            billed: Decimal::ZERO,
+            effective: Decimal::ZERO,
+            by_verdict: Verdict::ALL.map(|v| (v, Decimal::ZERO)).into(),
+            charges_by_verdict: Verdict::ALL.map(|v| (v, 0)).into(),
+            gross_by_verdict: Verdict::ALL.map(|v| (v, Decimal::ZERO)).into(),
+            coverage_percent: None,
         });
         summary.charges += 1;
+        *summary.charges_by_verdict.entry(row.verdict).or_default() += 1;
         add(&mut summary.billed, row.billed)?;
+        add(&mut summary.effective, row.effective)?;
+        add(
+            summary.gross_by_verdict.entry(row.verdict).or_default(),
+            row.billed.abs().max(row.effective.abs()),
+        )?;
         add(
             summary.by_verdict.entry(row.verdict).or_default(),
             row.billed,
         )?;
-        add(absolute, row.billed.abs())?;
-        if row.verdict != Verdict::Unassessed {
-            add(assessed, row.billed.abs())?;
-        }
     }
-    Ok(all
-        .into_values()
-        .map(|(mut summary, absolute, assessed)| {
+    all.into_values()
+        .map(|mut summary| {
+            let (mut total, mut assessed) = (Decimal::ZERO, Decimal::ZERO);
+            for (verdict, gross) in &summary.gross_by_verdict {
+                add(&mut total, *gross)?;
+                if *verdict != Verdict::Unassessed {
+                    add(&mut assessed, *gross)?;
+                }
+            }
             // Rounded down, so 99.999 % never reads as fully covered.
             summary.coverage_percent = assessed
-                .checked_div(absolute)
+                .checked_div(total)
                 .and_then(|share| share.checked_mul(Decimal::ONE_HUNDRED))
                 .map(|p| {
                     p.round_dp_with_strategy(2, RoundingStrategy::ToZero)
                         .normalize()
                 });
-            summary
+            Ok(summary)
         })
-        .collect())
+        .collect()
 }
 
 fn headline(rows: &[ChargeRow], policy: &Policy, as_of: NaiveDate) -> String {
@@ -356,6 +391,8 @@ fn headline(rows: &[ChargeRow], policy: &Policy, as_of: NaiveDate) -> String {
         format!("This spending is NOT compliant: {bad} of {total} charges use cryptography the policy does not approve, and {open} could not be assessed")
     } else if open > 0 {
         format!("This spending is NOT PROVEN compliant: {open} of {total} charges could not be assessed")
+    } else if count(Verdict::Compliant) == 0 {
+        format!("Nothing here buys cryptography: all {total} charges are declared not applicable")
     } else {
         format!("This spending is compliant: all {total} charges are compliant or not applicable")
     };
@@ -375,20 +412,20 @@ pub fn tags(
         .assets
         .iter()
         .map(|asset| {
-            let checked = match &asset.declared {
-                Declared::Uses(uses) => uses.iter().map(|u| u.checked).min().unwrap_or(as_of),
-                Declared::NotApplicable(_) => as_of,
-            };
             let status = assess(asset, policy, as_of).verdict.as_str();
-            let tags = [
+            let mut tags = BTreeMap::from([
                 (STATUS_TAG, tag_value(status)),
                 (
                     "pqc-policy",
                     tag_value(&format!("{}_{}", policy.id, policy.version)),
                 ),
-                ("pqc-checked", tag_value(&checked.to_string())),
-            ];
-            (asset.id.clone(), tags.into())
+            ]);
+            if let Declared::Uses(uses) = &asset.declared {
+                if let Some(oldest) = uses.iter().map(|u| u.checked).min() {
+                    tags.insert("pqc-checked", tag_value(&oldest.to_string()));
+                }
+            }
+            (asset.id.clone(), tags)
         })
         .collect()
 }
@@ -417,11 +454,26 @@ impl AuditReport {
             "# Post-quantum spending audit\n\n**{}**\n\n",
             cell(&self.headline)
         );
+        let period = self
+            .period
+            .map_or("none".into(), |(from, to)| format!("{from} to {to}"));
+        out += &format!(
+            "Charges dated: {period}. Policy file SHA-384: `{}`.\n\n",
+            self.policy_sha384
+        );
+        if !self.repeated_lines.is_empty() {
+            out += &format!(
+                "Warning: {} feed lines repeat an earlier line exactly and are counted again.\n\n",
+                self.repeated_lines.len()
+            );
+        }
+        out += "Cost billed, with the number of charges in brackets. Coverage is the share of spending we could judge.\n\n";
         out += "| Currency | Billed | Compliant | Non-compliant | Not applicable | Unassessed | Coverage |\n|---|--:|--:|--:|--:|--:|--:|\n";
         for c in &self.currencies {
             out += &format!("| {} | {} |", cell(&c.currency), c.billed);
-            for amount in c.by_verdict.values() {
-                out += &format!(" {amount} |");
+            for (verdict, amount) in &c.by_verdict {
+                let charges = c.charges_by_verdict.get(verdict).unwrap_or(&0);
+                out += &format!(" {amount} ({charges}) |");
             }
             let coverage = c.coverage_percent.map_or("n/a".into(), |p| format!("{p}%"));
             out += &format!(" {coverage} |\n");
@@ -433,6 +485,11 @@ impl AuditReport {
                 .assessment
                 .reasons
                 .iter()
+                // An approved algorithm is not a reason for a verdict that something else caused.
+                .filter(|r| {
+                    a.assessment.verdict == Verdict::Compliant
+                        || r.code != ReasonCode::AlgorithmApproved
+                })
                 .map(|r| r.detail.as_str())
                 .collect();
             let deadline = a.assessment.deadline.as_ref();

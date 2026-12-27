@@ -63,6 +63,17 @@ impl Algorithm {
     /// vulnerable prefix or `Unknown`, so a typo can never turn into an approval.
     pub fn parse(raw: &str) -> Self {
         let raw = raw.trim();
+        // Dashes are dropped below, which would read "SHA-3-84" as SHA-384.
+        let upper = raw.to_ascii_uppercase();
+        let split = ["SHA2-", "SHA-2-", "SHA3-", "SHA-3-"]
+            .iter()
+            .find_map(|p| upper.strip_prefix(p));
+        if split.is_some_and(|size| !["224", "256", "384", "512"].contains(&size)) {
+            return Self {
+                name: raw.into(),
+                family: Family::Unknown,
+            };
+        }
         let compact: String = raw
             .to_ascii_uppercase()
             .chars()
@@ -162,7 +173,7 @@ mod tests {
             (Quantum::Symmetric, "AES-256 aes-256-gcm SHA-384 sha512 SHA2-256 SHA3-512"),
             (
                 Quantum::Unknown,
-                "ML-DSA ML-DSA-88 ML-DSA-87-RSA-4096 X25519Kyber768 AES AES-256-ECB SHA-1 BLAKE3 ROT13 AES€€",
+                "ML-DSA ML-DSA-88 ML-DSA-87-RSA-4096 X25519Kyber768 AES AES-256-ECB SHA-1 BLAKE3 ROT13 AES€€ SHA-3-84 SHA2-56",
             ),
         ] {
             for name in names.split(' ') {

@@ -74,6 +74,31 @@ pub fn handle_focus_tool(input: FocusToolInput) -> Result<FocusToolOutput, Strin
     }
 }
 
+/// Reads one audit input. The caller picks the path, so it must be a regular file of sane size below
+/// `LEDGRRR_AUDIT_DIR` (default `~/.local/share/ledgrrr/audit`); links are resolved first.
+fn read_audit_input(path: &str) -> Result<Vec<u8>, String> {
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    let base = std::env::var("LEDGRRR_AUDIT_DIR")
+        .unwrap_or_else(|_| "~/.local/share/ledgrrr/audit".to_string());
+    let base = PathBuf::from(shellexpand::tilde(&base).as_ref())
+        .canonicalize()
+        .map_err(|e| format!("LEDGRRR_AUDIT_DIR: {e}"))?;
+    // One message for every refusal, so it does not reveal what exists elsewhere.
+    let refused = || format!("{path}: not a readable file below LEDGRRR_AUDIT_DIR");
+    let full = base
+        .join(shellexpand::tilde(path).as_ref())
+        .canonicalize()
+        .map_err(|_| refused())?;
+    let meta = full.metadata().map_err(|_| refused())?;
+    if !full.starts_with(&base) || !meta.is_file() {
+        return Err(refused());
+    }
+    if meta.len() > MAX_BYTES {
+        return Err(format!("{path}: larger than {MAX_BYTES} bytes"));
+    }
+    std::fs::read(full).map_err(|_| refused())
+}
+
 /// Post-quantum audit of a feed on disk. Read-only: nothing is written or signed.
 pub fn audit_crypto(
     feed: &str,
@@ -82,9 +107,7 @@ pub fn audit_crypto(
     as_of: &str,
 ) -> Result<ledgerr_crypto_audit::AuditReport, String> {
     use ledgerr_crypto_audit::{audit, read_feed, Policy, Register, DEFAULT_POLICY};
-    let read = |path: &str| {
-        std::fs::read(shellexpand::tilde(path).as_ref()).map_err(|e| format!("{path}: {e}"))
-    };
+    let read = |path: &str| read_audit_input(path);
     let as_of = as_of
         .parse()
         .map_err(|_| format!("as_of: expected YYYY-MM-DD, got `{as_of}`"))?;
