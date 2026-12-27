@@ -15,7 +15,8 @@ env:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    # Our own spot runners. A fork's pull request stays on GitHub's runners.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-latest"' || vars.CI_RUNS_ON || '"pe-gke-spot"') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
