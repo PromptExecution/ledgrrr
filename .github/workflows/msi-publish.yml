@@ -51,9 +51,12 @@ jobs:
 
       - name: Build desktop UI bundle
         working-directory: crates/ledgerr-host/ui
+        shell: bash
         run: |
           npm ci
           npm run build
+          # main.js is bundled; tauri refuses a frontendDist that holds node_modules.
+          rm -rf node_modules
 
       - name: Build and upload MSI/NSIS bundles
         uses: tauri-apps/tauri-action@v0
