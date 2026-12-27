@@ -17,6 +17,9 @@ ufo-types = { workspace = true }
 ledgerr-cloud = { path = "../ledgerr-cloud" }
 ledgerr-gcp-billing = { path = "../ledgerr-gcp-billing" }
 ledgerr-focus = { workspace = true }
+# Without `attest`: the MCP server can audit but has no code to read keys or sign.
+ledgerr-crypto-audit = { path = "../ledgerr-crypto-audit", default-features = false }
+ledgerr-spend = { path = "../ledgerr-spend" }
 ledgerr-mcp-core = { workspace = true }
 ledgerr-xero = { version = "=1.10.0", path = "../ledgerr-xero", optional = true }
 msft-agent-gov-ledgrrr = { path = "../msft-agent-gov-ledgrrr" }

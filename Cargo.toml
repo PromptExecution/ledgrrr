@@ -32,6 +32,8 @@ members = [
   "crates/ledgerr-cloud",
   "crates/ledgerr-spend-authority",
   "crates/ledgerr-gcp-billing",
+  "crates/ledgerr-crypto-audit",
+  "crates/ledgerr-spend",
   "crates/kr0ki-core",
 ]
 resolver = "2"

@@ -797,7 +797,7 @@ impl TurboLedgerService {
     ) -> Result<RegisterProjectHookResponse, ToolError> {
         let valid_kinds = [
             "tool_called", "task_created", "task_done",
-            "lifecycle_transition", "*",
+            "lifecycle_transition", "crypto_verdict", "spend_ingested", "kpi_status", "*",
         ];
         if !valid_kinds.contains(&request.event_kind.as_str()) {
             return Err(ToolError::InvalidInput(format!(

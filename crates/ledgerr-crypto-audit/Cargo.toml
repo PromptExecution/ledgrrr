@@ -1,0 +1,38 @@
+[package]
+name = "ledgerr-crypto-audit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Labels every charge in a FOCUS billing feed as compliant or non-compliant with a post-quantum cryptography policy, with signed evidence."
+
+[dependencies]
+arc-kit-au = { path = "../arc-kit-au" }
+ledgerr-focus = { workspace = true }
+ledgerr-gcp-billing = { path = "../ledgerr-gcp-billing" }
+chrono = { workspace = true }
+regex = "1"
+rust_decimal = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+thiserror = { workspace = true }
+toml = "0.8"
+# ML-DSA is stable in aws_lc_rs::signature since 1.18.
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "alloc"], optional = true }
+clap = { version = "4", features = ["derive"], optional = true }
+
+[features]
+# Library users that must not touch keys (the MCP server) turn this off.
+default = ["attest"]
+attest = ["dep:aws-lc-rs", "dep:clap"]
+
+[[bin]]
+name = "ledgrrr-crypto-audit"
+path = "src/main.rs"
+required-features = ["attest"]
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

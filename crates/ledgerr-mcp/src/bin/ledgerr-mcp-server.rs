@@ -36,33 +36,24 @@ fn main() {
 fn serve_http() {
     use ledgerr_mcp::http_transport::build_http_app;
     use msft_agent_gov_ledgrrr::{
-        build_ledgrrr_mcp_gateway_with_auth, HttpGatewayDecision, LedgrrHttpGateway,
+        build_ledgrrr_mcp_gateway_with_auth, session_secret, HttpGatewayDecision,
+        LedgrrHttpGateway,
     };
     use tokio::sync::broadcast;
 
     // Build the AGT McpGateway once at startup (issue #228).
-    // Secret is derived from LEDGERR_HTTP_SESSION_SECRET; fall back to a
-    // per-process random default so unauthenticated local deployments still
-    // work (they just can't predict the secret to forge tokens).
-    let http_gw: Option<LedgrrHttpGateway> = {
-        let secret_bytes = std::env::var("LEDGERR_HTTP_SESSION_SECRET")
-            .map(|s| s.into_bytes())
-            .unwrap_or_else(|_| {
-                let mut rng = [0u8; 32];
-                for (i, b) in rng.iter_mut().enumerate() {
-                    *b = (i as u8).wrapping_add(0xab);
-                }
-                rng.to_vec()
-            });
-        build_ledgrrr_mcp_gateway_with_auth(
-            std::sync::Arc::new(
-                msft_agent_gov_ledgrrr::LedgrrAgtGateway::new("ledgerr-mcp-http")
-                    .expect("http_gateway agt init"),
-            ),
-            secret_bytes,
-        )
-        .map_err(|e| tracing::warn!("McpGateway build failed (running without HTTP auth): {e}"))
-        .ok()
+    // Without a gateway nothing authenticates callers, so do not serve.
+    let gateway = msft_agent_gov_ledgrrr::LedgrrAgtGateway::new("ledgerr-mcp-http")
+        .and_then(|agt| {
+            let secret = session_secret(std::env::var("LEDGERR_HTTP_SESSION_SECRET").ok())?;
+            build_ledgrrr_mcp_gateway_with_auth(std::sync::Arc::new(agt), secret)
+        });
+    let http_gw: LedgrrHttpGateway = match gateway {
+        Ok(gateway) => gateway,
+        Err(e) => {
+            eprintln!("HTTP transport not started: {e}");
+            std::process::exit(1);
+        }
     };
     let http_gw = std::sync::Arc::new(http_gw);
 
@@ -72,19 +63,17 @@ fn serve_http() {
     let (notify_tx, _) = broadcast::channel::<String>(64);
     let app = build_http_app(
         move |req, agent_id| {
-            // Issue #228: run McpGateway gate before dispatch when configured.
-            if let Some(ref gw) = *http_gw {
-                let tool_name = req
-                    .get("params")
-                    .and_then(|p| p.get("name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let aid = agent_id.as_deref().unwrap_or("");
-                match gw.check_request(aid, tool_name, &req, "") {
-                    HttpGatewayDecision::Allowed => {}
-                    HttpGatewayDecision::RateLimited => return Some(json!({"error": "rate limited", "code": 429})),
-                    HttpGatewayDecision::Denied { reason } => return Some(json!({"error": format!("gateway denied: {reason}"), "code": 403})),
-                }
+            // Issue #228: run the McpGateway gate before dispatch.
+            let tool_name = req
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let aid = agent_id.as_deref().unwrap_or("");
+            match http_gw.check_request(aid, tool_name, &req, "") {
+                HttpGatewayDecision::Allowed => {}
+                HttpGatewayDecision::RateLimited => return Some(json!({"error": "rate limited", "code": 429})),
+                HttpGatewayDecision::Denied { reason } => return Some(json!({"error": format!("gateway denied: {reason}"), "code": 403})),
             }
             handle_request(req, agent_id.as_deref())
         },
@@ -105,18 +94,6 @@ fn serve_http() {
             .await
             .expect("axum serve must not fail");
     });
-}
-
-
-/// Extract a Bearer token from the `Authorization` header (issue #228).
-/// Returns `None` when the header is absent or not a Bearer scheme.
-#[cfg(feature = "http-transport")]
-fn bearer_token_from_headers(headers: &[tiny_http::Header]) -> Option<String> {
-    headers
-        .iter()
-        .find(|h| h.field.equiv("Authorization"))
-        .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
-        .map(str::to_string)
 }
 
 #[cfg(feature = "b00t")]
@@ -427,7 +404,7 @@ fn handle_request(request: Value, agent_id: Option<&str>) -> Option<Value> {
                 }
                 mcp_adapter::FOCUS_TOOL => {
                     let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-                    mcp_adapter::handle_focus_tool(&arguments)
+                    mcp_adapter::handle_focus_tool(global_raw_service(), &arguments)
                 }
                 mcp_adapter::BUDGET_TOOL => {
                     let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);

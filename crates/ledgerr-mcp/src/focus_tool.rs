@@ -1,6 +1,7 @@
 //! MCP tool adapter for `ledgerr_focus` — FOCUS v1.3 cost/usage records.
 //!
-//! Actions: append_focus_record, query_focus_summary, compute_focus_delta, experiment_score.
+//! Actions: append_focus_record, query_focus_summary, compute_focus_delta, experiment_score,
+//! audit_crypto, ingest_focus_feed, record_usage, spend_status, kpi_history.
 //! All actions accept JSON input and return JSON output via the MCP contract.
 //!
 //! # Persistence
@@ -10,17 +11,24 @@
 //! are loaded from this file. Every call to `handle_append` extends both the
 //! in-memory store AND the file (atomically via tmp+rename).
 
+use ledgerr_crypto_audit::AuditReport;
 use ledgerr_focus::{
     compute_focus_delta, format_focus_cli, ChargeCategory, ChargeFrequency, CostAndUsageRow,
     PersonalityProfile, FOCUS_SPEC_VERSION,
 };
+use ledgerr_spend::{
+    read_export, FeedStore, ImportSummary, KpiStatus, RecordOutcome, StatusReport, StatusRequest, UsageRecord,
+};
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+
+use crate::contract::FeedFormat;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FocusToolInput {
@@ -71,6 +79,135 @@ pub fn handle_focus_tool(input: FocusToolInput) -> Result<FocusToolOutput, Strin
         "experiment_score" => handle_experiment_score(input),
         other => Err(format!("unknown focus action: {other}")),
     }
+}
+
+fn audit_dir() -> PathBuf {
+    ledgerr_spend::audit_dir(None)
+}
+
+/// Reads one audit input. The caller picks the path, so it must be a regular file of sane size below
+/// `LEDGRRR_AUDIT_DIR` (default `~/.local/share/ledgrrr/audit`); links are resolved first.
+fn read_audit_input(path: &str) -> Result<Vec<u8>, String> {
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    let base = audit_dir()
+        .canonicalize()
+        .map_err(|e| format!("LEDGRRR_AUDIT_DIR: {e}"))?;
+    // One message for every refusal, so it does not reveal what exists elsewhere.
+    let refused = || format!("{path}: not a readable file below LEDGRRR_AUDIT_DIR");
+    let full = base
+        .join(shellexpand::tilde(path).as_ref())
+        .canonicalize()
+        .map_err(|_| refused())?;
+    let meta = full.metadata().map_err(|_| refused())?;
+    if !full.starts_with(&base) || !meta.is_file() {
+        return Err(refused());
+    }
+    if meta.len() > MAX_BYTES {
+        return Err(format!("{path}: larger than {MAX_BYTES} bytes"));
+    }
+    std::fs::read(full).map_err(|_| refused())
+}
+
+/// Post-quantum audit of a feed on disk. Read-only: nothing is written or signed.
+pub fn audit_crypto(
+    feed: &str,
+    register: &str,
+    policy: Option<&str>,
+    as_of: &str,
+) -> Result<ledgerr_crypto_audit::AuditReport, String> {
+    use ledgerr_crypto_audit::{audit, read_feed, Policy, Register, DEFAULT_POLICY};
+    let read = |path: &str| read_audit_input(path);
+    let as_of = parse_date(as_of)?;
+    let policy = policy.map_or_else(|| Ok(DEFAULT_POLICY.to_vec()), read)?;
+    let register = Register::load(&read(register)?).map_err(|e| e.to_string())?;
+    let policy = Policy::load(&policy).map_err(|e| e.to_string())?;
+    let charges = read_feed(&read(feed)?).map_err(|e| e.to_string())?;
+    audit(&charges, &register, &policy, as_of).map_err(|e| e.to_string())
+}
+
+fn parse_date(as_of: &str) -> Result<chrono::NaiveDate, String> {
+    as_of
+        .parse()
+        .map_err(|_| format!("as_of: expected YYYY-MM-DD, got `{as_of}`"))
+}
+
+/// An audit without its per-charge rows, which can run to thousands.
+pub fn audit_summary(action: &str, report: &AuditReport) -> Value {
+    json!({
+        "action": action,
+        "engine": report.engine,
+        "as_of": report.as_of,
+        "policy": format!("{}@{}", report.policy_id, report.policy_version),
+        "policy_sha384": report.policy_sha384,
+        "period": report.period,
+        "repeated_lines": report.repeated_lines.len(),
+        "headline": report.headline,
+        "satisfied": report.satisfied,
+        "charges": report.charges.len(),
+        "tag_conflicts": report.charges.iter().filter(|c| c.tag_conflict.is_some()).count(),
+        "currencies": report.currencies,
+        "assets": report.assets,
+        "unassessed_services": report.unassessed_services,
+    })
+}
+
+/// The spend store. It writes only its own fixed file names in `LEDGRRR_AUDIT_DIR`.
+fn spend_store() -> FeedStore {
+    FeedStore::new(audit_dir())
+}
+
+/// Imports all files of one provider export.
+pub fn ingest_focus_feed(
+    feeds: &[String],
+    format: FeedFormat,
+    allow_loss: bool,
+) -> Result<ImportSummary, String> {
+    let read_rows = match format {
+        FeedFormat::AzureCsv => ledgerr_spend::read_azure_csv,
+        FeedFormat::FocusJsonl => ledgerr_spend::read_focus_jsonl,
+    };
+    let files = feeds
+        .iter()
+        .map(|feed| Ok((feed.clone(), read_audit_input(feed)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    read_export(&files, read_rows)
+        .and_then(|lines| spend_store().import(&lines, allow_loss))
+        .map_err(|e| e.to_string())
+}
+
+pub fn record_usage(record: &UsageRecord) -> Result<RecordOutcome, String> {
+    spend_store()
+        .record(record, chrono::Utc::now())
+        .map_err(|e| e.to_string())
+}
+
+/// Audit, KPIs and totals over the stored feed. Appends changed KPIs to their history.
+pub fn spend_status(
+    register: &str,
+    policy: Option<&str>,
+    kpis: Option<&str>,
+    as_of: &str,
+    group_by: Option<&str>,
+    dry_run: bool,
+) -> Result<StatusReport, String> {
+    let as_of = parse_date(as_of)?;
+    let register = read_audit_input(register)?;
+    let policy = policy.map(read_audit_input).transpose()?;
+    let kpis = kpis.map(read_audit_input).transpose()?;
+    let request = StatusRequest {
+        register: &register,
+        policy: policy.as_deref(),
+        kpis: kpis.as_deref(),
+        as_of,
+        now: chrono::Utc::now(),
+        dry_run,
+        group_by,
+    };
+    ledgerr_spend::status(&spend_store(), &request).map_err(|e| e.to_string())
+}
+
+pub fn kpi_history(id: Option<&str>) -> Result<Vec<KpiStatus>, String> {
+    spend_store().history(id).map_err(|e| e.to_string())
 }
 
 /// Convert a `FocusToolRecord` into a `CostAndUsageRow`, returning an error if
@@ -197,80 +334,42 @@ static FOCUS_RECORDS: Mutex<Vec<FocusToolRecord>> = Mutex::new(Vec::new());
 static FOCUS_LOADED: AtomicBool = AtomicBool::new(false);
 
 /// Lazily populate the global store from the JSON file on disk.
-/// Safe to call multiple times — only loads once.
-fn initialize_store() {
+/// Safe to call multiple times — only loads once. A file that cannot be read
+/// or parsed is an error: starting empty would let the next append replace it.
+fn initialize_store() -> Result<(), String> {
     if FOCUS_LOADED.load(Ordering::Acquire) {
-        return;
+        return Ok(());
     }
-    let mut guard = FOCUS_RECORDS.lock().expect("focus records lock poisoned");
+    let mut guard = FOCUS_RECORDS
+        .lock()
+        .map_err(|_| "focus records lock poisoned".to_string())?;
     if !FOCUS_LOADED.load(Ordering::Acquire) {
         let path = focus_records_path();
-        if path.exists() {
-            match std::fs::read_to_string(&path) {
-                Ok(content) => match serde_json::from_str::<Vec<FocusToolRecord>>(&content) {
-                    Ok(records) => {
-                        *guard = records;
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            path = %path.display(),
-                            err = %e,
-                            "focus_records.json parse error — starting with empty store"
-                        );
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(
-                        path = %path.display(),
-                        err = %e,
-                        "focus_records.json read error — starting with empty store"
-                    );
-                }
-            }
+        let failed = |e: &dyn std::fmt::Display| format!("focus records {}: {e}", path.display());
+        match std::fs::read_to_string(&path) {
+            Ok(content) => *guard = serde_json::from_str(&content).map_err(|e| failed(&e))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(failed(&e)),
         }
         FOCUS_LOADED.store(true, Ordering::Release);
     }
+    Ok(())
 }
 
 /// Atomically write the full record list to the JSON file.
 /// Uses a temporary sibling file + rename so a crash mid-write never
 /// leaves a truncated sidecar.
-fn save_records(records: &[FocusToolRecord]) {
+fn save_records(records: &[FocusToolRecord]) -> Result<(), String> {
     let path = focus_records_path();
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            tracing::warn!(
-                path = %parent.display(),
-                err = %e,
-                "failed to create focus records directory"
-            );
-            return;
+    let write = || -> std::io::Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
         }
-    }
-    let json = match serde_json::to_string_pretty(records) {
-        Ok(j) => j,
-        Err(e) => {
-            tracing::warn!(err = %e, "focus records serialization failed");
-            return;
-        }
+        let tmp_path = path.with_extension("json.tmp");
+        std::fs::write(&tmp_path, serde_json::to_string_pretty(records)?)?;
+        std::fs::rename(&tmp_path, &path)
     };
-    let tmp_path = path.with_extension("json.tmp");
-    if let Err(e) = std::fs::write(&tmp_path, &json) {
-        tracing::warn!(
-            path = %tmp_path.display(),
-            err = %e,
-            "focus records temp write failed"
-        );
-        return;
-    }
-    if let Err(e) = std::fs::rename(&tmp_path, &path) {
-        tracing::warn!(
-            from = %tmp_path.display(),
-            to = %path.display(),
-            err = %e,
-            "focus records rename failed"
-        );
-    }
+    write().map_err(|e| format!("focus records not saved to {}: {e}", path.display()))
 }
 
 /// Reset the global store (test helper).  Only available in `#[cfg(test)]`.
@@ -302,11 +401,17 @@ fn handle_append(input: FocusToolInput) -> Result<FocusToolOutput, String> {
 
     // Persist: extend the in-memory store AND write to the JSON file so records
     // survive MCP server restarts.
-    initialize_store();
-    if let Ok(mut guard) = FOCUS_RECORDS.lock() {
-        guard.extend(input.records.clone());
-        save_records(&guard);
+    initialize_store()?;
+    let mut guard = FOCUS_RECORDS
+        .lock()
+        .map_err(|_| "focus records lock poisoned".to_string())?;
+    let saved = guard.len();
+    guard.extend(input.records.iter().cloned());
+    if let Err(e) = save_records(&guard) {
+        guard.truncate(saved);
+        return Err(e);
     }
+    drop(guard);
 
     let summary = input.experiment_id.as_ref().map(|eid| {
         format!(
@@ -327,7 +432,7 @@ fn handle_append(input: FocusToolInput) -> Result<FocusToolOutput, String> {
 
 fn handle_query_summary(_input: FocusToolInput) -> Result<FocusToolOutput, String> {
     // Read from the persisted store to reflect all previously appended records.
-    initialize_store();
+    initialize_store()?;
     let (count, total_cost) = match FOCUS_RECORDS.lock() {
         Ok(guard) => {
             let c = guard.len();
@@ -618,5 +723,39 @@ mod tests {
         let msg2 = query2_output.experiment_summary.unwrap();
         assert!(msg2.contains("2 records stored"));
         assert!(msg2.contains("100.00")); // 42 + 58
+    }
+
+    fn append_one() -> Result<FocusToolOutput, String> {
+        handle_focus_tool(FocusToolInput {
+            action: "append_focus_record".into(),
+            records: vec![make_record("control", 1.0)],
+            experiment_id: None,
+            personality: None,
+        })
+    }
+
+    #[test]
+    fn append_reports_a_failed_write() {
+        isolate_focus_test!();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-directory");
+        std::fs::write(&file, "x").unwrap();
+        std::env::set_var("FOCUS_SIDECAR_PATH", file.join("records.json"));
+        assert!(append_one().is_err(), "a lost record must not look saved");
+    }
+
+    #[test]
+    fn unreadable_store_is_an_error_and_is_left_alone() {
+        isolate_focus_test!();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("records.json");
+        std::fs::write(&file, "[{\"billing_account_id\":").unwrap();
+        std::env::set_var("FOCUS_SIDECAR_PATH", &file);
+        assert!(append_one().is_err());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "[{\"billing_account_id\":",
+            "history must not be overwritten"
+        );
     }
 }

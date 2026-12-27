@@ -1,0 +1,23 @@
+# Generic post-quantum target. Copy it and pass --policy to set your own.
+#
+# `approved` is the ASD ISM (December 2026) target set, ISM-1917:
+# https://www.cyber.gov.au/ism/2026-12/guidelines-for-cryptography
+# The ISM still allows RSA, ECDSA, ECDH and DH until the end of 2030. This policy asks the stricter
+# question "is this already post-quantum?", so those algorithms are non-compliant with it today.
+id = "asd-ism-pqc"
+version = "2026-12"
+approved = ["ML-KEM-1024", "ML-DSA-87", "AES-256", "SHA-384", "SHA-512"]
+max_evidence_age_days = 365
+
+# Deadlines are informational: they are reported, they never change a verdict.
+[[deadline]]
+authority = "ASD ISM"
+algorithms = ["RSA", "ECDSA", "ECDH", "DH"]
+last_day = "2030-12-31"
+source = "https://www.cyber.gov.au/ism/2026-12/guidelines-for-cryptography"
+
+[[deadline]]
+authority = "NIST IR 8547"
+algorithms = ["RSA", "ECDSA", "EdDSA", "ECDH", "DH"]
+last_day = "2035-12-31"
+source = "https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf"

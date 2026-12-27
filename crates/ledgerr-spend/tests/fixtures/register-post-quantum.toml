@@ -1,0 +1,13 @@
+# Hypothetical: what the audit says once the issuing CA signs with ML-DSA.
+schema = 1
+
+[[asset]]
+id = "artifact-signing"
+product = "platform"
+match = { ServiceName = "(?i)^(trusted|artifact) signing$" }
+
+[[asset.use]]
+purpose = "code-signing"
+algorithm = "ML-DSA-87"
+evidence = "https://example.com/ml-dsa-ca"
+checked = "2026-12-27"

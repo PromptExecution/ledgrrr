@@ -48,6 +48,32 @@ const HTTP_SESSION_TTL: Duration = Duration::from_secs(3600);
 /// Maximum concurrent sessions per agent over HTTP.
 const HTTP_SESSION_CONCURRENT_LIMIT: usize = 8;
 
+/// Shortest accepted session secret, in bytes.
+const MIN_SESSION_SECRET_BYTES: usize = 32;
+
+/// Secret that signs HTTP session tokens. An unset `configured` value gives a
+/// random secret, so tokens do not survive a restart.
+///
+/// # Errors
+///
+/// Returns `AgtError::Redactor` if `configured` is under 32 bytes or no random
+/// secret can be generated.
+pub fn session_secret(configured: Option<String>) -> Result<Vec<u8>, AgtError> {
+    use agentmesh_mcp::NonceGenerator;
+    let secret = match configured {
+        Some(secret) => secret,
+        None => SystemNonceGenerator
+            .generate()
+            .map_err(|e| AgtError::Redactor(format!("session secret: {e}")))?,
+    };
+    if secret.len() < MIN_SESSION_SECRET_BYTES {
+        return Err(AgtError::Redactor(format!(
+            "session secret must be at least {MIN_SESSION_SECRET_BYTES} bytes"
+        )));
+    }
+    Ok(secret.into_bytes())
+}
+
 /// Simplified gateway decision returned to the server binary (avoids
 /// re-exporting agentmesh_mcp types through the crate boundary).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,8 +137,7 @@ impl LedgrrHttpGateway {
 /// Build an AGT `McpGateway` preconfigured for the ledgrrr MCP surface,
 /// with session authentication backed by `session_secret`.
 ///
-/// `session_secret` must be at least 16 bytes; derive it from
-/// `LEDGERR_HTTP_SESSION_SECRET` env in the caller.
+/// Get `session_secret` from [`session_secret()`].
 ///
 /// # Errors
 ///
@@ -271,5 +296,17 @@ mod tests {
         let issued = session.unwrap();
         assert!(!issued.token.is_empty(), "token must not be empty");
         assert_eq!(issued.session.agent_id, "test-agent-123");
+    }
+
+    #[test]
+    fn unset_session_secret_is_random() {
+        let secret = || session_secret(None).expect("random secret");
+        assert_ne!(secret(), secret());
+    }
+
+    #[test]
+    fn short_session_secret_is_rejected() {
+        assert!(session_secret(Some("x".repeat(31))).is_err());
+        assert!(session_secret(Some("x".repeat(32))).is_ok());
     }
 }
