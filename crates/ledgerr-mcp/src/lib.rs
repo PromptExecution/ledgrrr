@@ -3233,7 +3233,10 @@ fn load_tasks(path: &std::path::Path) -> Result<BTreeMap<String, TaskEntry>, Too
         }
     };
     serde_json::from_slice(&bytes).map_err(|e| {
-        ToolError::Internal(format!("failed to parse tasks '{}': {e}", path.display()))
+        ToolError::Internal(format!(
+            "failed to parse tasks '{}': {e}. Repair the file, or move it away to start with an empty task list",
+            path.display()
+        ))
     })
 }
 
@@ -3268,7 +3271,13 @@ fn write_json_atomically(
         tmp_os_string.push(".tmp");
         tmp_os_string.into()
     };
-    std::fs::write(&tmp_path, &bytes).map_err(|e| {
+    // Flushed before the rename: after a power cut some file systems otherwise
+    // keep the new name with an empty file behind it.
+    let written = std::fs::File::create(&tmp_path).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, &bytes)?;
+        file.sync_all()
+    });
+    written.map_err(|e| {
         ToolError::Internal(format!(
             "failed to write persisted state temp file '{}': {e}",
             tmp_path.display()

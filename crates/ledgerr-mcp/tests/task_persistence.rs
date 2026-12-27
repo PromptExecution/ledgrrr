@@ -94,7 +94,8 @@ fn a_damaged_file_stops_the_start_and_is_left_alone() {
         .err()
         .expect("must not start");
     assert!(
-        error.to_string().contains("failed to parse tasks"),
+        error.to_string().contains("failed to parse tasks")
+            && error.to_string().contains("move it away"),
         "{error}"
     );
     assert_eq!(
