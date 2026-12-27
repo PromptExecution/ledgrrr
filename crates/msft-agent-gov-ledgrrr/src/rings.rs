@@ -89,7 +89,14 @@ fn restricted_action_patterns() -> Vec<String> {
         "ledgerr_evidence.summary".to_string(),
         "ledgerr_evidence.list_nodes".to_string(),
         "ledgerr_evidence.node_detail".to_string(),
-        "ledgerr_focus.*".to_string(),
+        "ledgerr_focus.append_focus_record".to_string(),
+        "ledgerr_focus.query_focus_summary".to_string(),
+        "ledgerr_focus.compute_focus_delta".to_string(),
+        "ledgerr_focus.experiment_score".to_string(),
+        "ledgerr_focus.audit_crypto".to_string(),
+        // ingest_focus_feed, record_usage and spend_status write the spend store, so they are listed
+        // from Standard up.
+        "ledgerr_focus.kpi_history".to_string(),
         // Read-only + no-side-effect actions only — ingest_since spawns a
         // subprocess and writes the sink, so Restricted does not get it.
         "ledgerr_gcp_billing.query_last_run".to_string(),
@@ -233,6 +240,17 @@ mod tests {
             .map(String::from)
             .collect::<BTreeSet<_>>()
         );
+    }
+
+    #[test]
+    fn restricted_cannot_write_the_spend_store() {
+        let mut rings = RingEnforcer::new();
+        configure_default_rings(&mut rings);
+        rings.assign("reader", Ring::Restricted);
+        assert!(rings.check_access("reader", "ledgerr_focus.kpi_history"));
+        for write in ["ingest_focus_feed", "record_usage", "spend_status", "*"] {
+            assert!(!rings.check_access("reader", &format!("ledgerr_focus.{write}")));
+        }
     }
 
     #[test]

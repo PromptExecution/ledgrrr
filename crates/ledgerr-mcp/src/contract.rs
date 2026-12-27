@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use rust_decimal::Decimal;
 use schemars::{
     schema::{InstanceType, Metadata, RootSchema, Schema, SchemaObject, SingleOrVec},
     schema_for, JsonSchema,
@@ -164,12 +165,17 @@ pub const PUBLISHED_TOOLS: [ToolContractSpec; 16] = [
     },
     ToolContractSpec {
         name: FOCUS_TOOL,
-        purpose: "FOCUS (FinOps Cost Usage Spec) v1.3 cost/usage records, FocusDelta comparison, experiment scoring",
+        purpose: "FOCUS (FinOps Cost Usage Spec) v1.3 cost/usage records, FocusDelta comparison, experiment scoring, post-quantum spending audit, spend status and KPIs by tag",
         actions: &[
             "append_focus_record",
             "query_focus_summary",
             "compute_focus_delta",
             "experiment_score",
+            "audit_crypto",
+            "ingest_focus_feed",
+            "record_usage",
+            "spend_status",
+            "kpi_history",
         ],
     },
     ToolContractSpec {
@@ -635,7 +641,7 @@ pub enum WorkflowArgs {
     /// Register a project-management event hook (fires on every named ProjectEvent).
     RegisterProjectHook {
         /// Event kind to subscribe to: `"tool_called"`, `"task_created"`,
-        /// `"task_done"`, `"lifecycle_transition"`, `"task_updated"`, or `"*"` for all events.
+        /// `"task_done"`, `"lifecycle_transition"`, `"crypto_verdict"`, `"spend_ingested"`, `"kpi_status"`, or `"*"` for all events.
         event_kind: String,
         /// Optional caller correlation tag returned in the response.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -936,6 +942,7 @@ pub fn parse_xero(arguments: &Value) -> Result<XeroArgs, ToolError> {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)] // Parsed once per call and matched right away.
 pub enum FocusArgs {
     #[serde(rename = "append_focus_record")]
     AppendFocusRecord {
@@ -963,6 +970,115 @@ pub enum FocusArgs {
         /// Experiment variant label (e.g. "control", "treatment").
         variant: Option<String>,
     },
+    /// Judge every charge in a FOCUS feed against a post-quantum cryptography policy.
+    /// Read-only: writes nothing and never signs. Fires one `crypto_verdict` project event per
+    /// register asset. Paths are below `LEDGRRR_AUDIT_DIR` (default `~/.local/share/ledgrrr/audit`).
+    #[serde(rename = "audit_crypto")]
+    AuditCrypto {
+        /// Path to a JSONL feed, one FOCUS row per line.
+        feed: String,
+        /// Path to the cryptography register (TOML).
+        register: String,
+        /// Path to the policy (TOML); the built-in ASD ISM target when absent.
+        policy: Option<String>,
+        /// Date the audit speaks for, YYYY-MM-DD.
+        as_of: String,
+    },
+    /// Import a provider's billing export into the feed below `LEDGRRR_AUDIT_DIR`. A billing month is
+    /// replaced as a whole, so importing it again never counts it twice. Fires `spend_ingested`.
+    #[serde(rename = "ingest_focus_feed")]
+    IngestFocusFeed {
+        /// Every file of one export, in one call.
+        feeds: Vec<String>,
+        format: FeedFormat,
+        /// Accept that a stored month loses charges; refused when absent.
+        #[serde(default)]
+        allow_loss: bool,
+    },
+    /// Record what one of our own products used. Repeating a `record_id` with the same content changes
+    /// nothing; with other content it is an error. Amounts are JSON strings, e.g. "12.34".
+    #[serde(rename = "record_usage")]
+    RecordUsage {
+        record_id: String,
+        billing_account_id: String,
+        provider: String,
+        service_name: String,
+        sku_id: Option<String>,
+        /// Negative only when `charge_category` is a credit or an adjustment.
+        #[serde(deserialize_with = "decimal_string")]
+        #[schemars(with = "String")]
+        billed_cost: Decimal,
+        /// `billed_cost` when absent.
+        #[serde(default, deserialize_with = "optional_decimal_string")]
+        #[schemars(with = "Option<String>")]
+        effective_cost: Option<Decimal>,
+        /// ISO 4217, e.g. "AUD".
+        currency: String,
+        #[serde(default, deserialize_with = "optional_decimal_string")]
+        #[schemars(with = "Option<String>")]
+        quantity: Option<Decimal>,
+        unit: Option<String>,
+        /// RFC 3339.
+        period_start: String,
+        /// RFC 3339, after `period_start`.
+        period_end: String,
+        /// FOCUS spelling; "Usage" when absent.
+        charge_category: Option<String>,
+        #[serde(default)]
+        tags: BTreeMap<String, String>,
+        decision_id: Option<String>,
+    },
+    /// Rule on every imported and recorded charge, total them by tag and evaluate the KPIs. Appends
+    /// changed KPIs to their history and fires one `kpi_status` event per changed status.
+    #[serde(rename = "spend_status")]
+    SpendStatus {
+        /// Path to the cryptography register (TOML).
+        register: String,
+        /// Path to the policy (TOML); the built-in ASD ISM target when absent.
+        policy: Option<String>,
+        /// Path to the KPI file (TOML).
+        kpis: Option<String>,
+        /// Date the status speaks for, YYYY-MM-DD.
+        as_of: String,
+        /// Tag to total by.
+        group_by: Option<String>,
+        /// Leave the KPI history alone, for example to try out a register.
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Past values of one KPI, or of all of them. Read-only.
+    #[serde(rename = "kpi_history")]
+    KpiHistory { id: Option<String> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedFormat {
+    /// Microsoft Cost Management FOCUS export.
+    AzureCsv,
+    /// One FOCUS row per line.
+    FocusJsonl,
+}
+
+/// A JSON number may already have lost digits to `f64`, so amounts are accepted only as strings.
+fn optional_decimal_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Decimal>, D::Error> {
+    use serde::de::Error;
+    match Value::deserialize(deserializer)? {
+        Value::Null => Ok(None),
+        Value::String(text) => Decimal::from_str_exact(&text)
+            .map(Some)
+            .map_err(|e| D::Error::custom(format!("amount `{text}`: {e}"))),
+        other => Err(D::Error::custom(format!(
+            "amounts must be JSON strings such as \"12.34\", got {other}"
+        ))),
+    }
+}
+
+fn decimal_string<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Decimal, D::Error> {
+    optional_decimal_string(deserializer)?
+        .ok_or_else(|| serde::de::Error::custom("amount must not be null"))
 }
 
 pub fn parse_focus(arguments: &Value) -> Result<FocusArgs, ToolError> {

@@ -23,7 +23,7 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use thiserror::Error;
@@ -536,9 +536,9 @@ pub enum SinkError {
 /// env-var path (`GCP_BILLING_SIDECAR_PATH`, default
 /// `~/.local/share/b00t/focus/gcp_billing_focus_rows.jsonl`), one JSON object
 /// per line, atomic write via tmp+rename, and content-hash dedupe: each row's
-/// blake3 digest is keyed on its full serialized content, so re-ingesting the
-/// same `ChargePeriodStart` window (the op's documented idempotency contract)
-/// appends nothing new.
+/// blake3 digest is keyed on its full content with tags in sorted order (see
+/// [`dedupe_key`]), so re-ingesting the same `ChargePeriodStart` window (the
+/// op's documented idempotency contract) appends nothing new.
 #[derive(Debug, Clone)]
 pub struct FocusSink {
     path: PathBuf,
@@ -568,34 +568,43 @@ impl FocusSink {
     }
 
     /// Append rows, skipping any whose content hash already appears in the
-    /// file. Returns `(appended, deduped)` counts. Atomic: writes the full
-    /// new content to a sibling tmp file then renames over the sink.
+    /// file. Returns `(appended, deduped)` counts for `rows`. Duplicates
+    /// already in the file are dropped; lines that do not parse are kept as
+    /// they are. Atomic: writes the full new content to a sibling tmp file
+    /// then renames over the sink.
     pub fn append(&self, rows: &[CostAndUsageRow]) -> Result<(usize, usize), SinkError> {
         let mut lines: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
+        let mut removed = 0usize;
         if self.path.exists() {
             for line in std::fs::read_to_string(&self.path)?.lines() {
                 if line.trim().is_empty() {
                     continue;
                 }
-                seen.insert(content_hash(line));
-                lines.push(line.to_string());
+                let is_new = match serde_json::from_str::<CostAndUsageRow>(line) {
+                    Ok(row) => seen.insert(dedupe_key(&row)?),
+                    Err(_) => true,
+                };
+                if is_new {
+                    lines.push(line.to_string());
+                } else {
+                    removed += 1;
+                }
             }
         }
 
         let mut appended = 0usize;
         let mut deduped = 0usize;
         for row in rows {
-            let serialized = serde_json::to_string(row)?;
-            if seen.insert(content_hash(&serialized)) {
-                lines.push(serialized);
+            if seen.insert(dedupe_key(row)?) {
+                lines.push(serde_json::to_string(row)?);
                 appended += 1;
             } else {
                 deduped += 1;
             }
         }
 
-        if appended == 0 {
+        if appended == 0 && removed == 0 {
             return Ok((0, deduped));
         }
 
@@ -632,10 +641,16 @@ fn default_sink_path() -> PathBuf {
     base.join("gcp_billing_focus_rows.jsonl")
 }
 
-/// Blake3 hex digest of a row's serialized content — the dedupe key, same
-/// hashing convention `RecordCostOp`/`IngestStatementOp` use for tx ids.
-fn content_hash(serialized: &str) -> String {
-    blake3::hash(serialized.as_bytes()).to_hex().to_string()
+/// Blake3 hex digest of a row's content. `tags` is a `HashMap`, whose order
+/// differs between equal maps, so it is hashed separately in sorted order.
+fn dedupe_key(row: &CostAndUsageRow) -> Result<String, serde_json::Error> {
+    let tags: BTreeMap<&String, &String> = row.tags.iter().collect();
+    let untagged = CostAndUsageRow {
+        tags: HashMap::new(),
+        ..row.clone()
+    };
+    let content = serde_json::to_string(&(untagged, tags))?;
+    Ok(blake3::hash(content.as_bytes()).to_hex().to_string())
 }
 
 #[cfg(test)]
@@ -845,6 +860,44 @@ mod tests {
         changed[0].billed_cost += Decimal::from_str("0.01").unwrap();
         let (appended, deduped) = sink.append(&changed).expect("third append");
         assert_eq!((appended, deduped), (1, rows.len() - 1));
+    }
+
+    /// `tags` is a `HashMap`, so two equal rows can serialize with their tags
+    /// in a different order. Dedupe must not depend on that order.
+    #[test]
+    fn sink_dedupes_equal_rows_whatever_the_tag_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for attempt in 0..32 {
+            let sink = FocusSink::new(dir.path().join(format!("rows-{attempt}.jsonl")));
+            let first = sink_test_rows();
+            sink.append(&first).expect("first append");
+            // Mapping again builds new maps, as a second import does.
+            let counts = sink.append(&sink_test_rows()).expect("second append");
+            assert_eq!(counts, (0, first.len()), "attempt {attempt}");
+        }
+    }
+
+    /// Duplicates written before the dedupe key ignored tag order are removed
+    /// by the next import.
+    #[test]
+    fn sink_removes_duplicates_left_by_earlier_imports() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("rows.jsonl");
+        let row = sink_test_rows().remove(0);
+        let line = serde_json::to_string(&row).expect("serialize");
+        let tags = [r#""env":"prod""#, r#""team":"platform""#];
+        let (ab, ba) = (tags.join(","), [tags[1], tags[0]].join(","));
+        let swapped = if line.contains(&ab) {
+            line.replace(&ab, &ba)
+        } else {
+            line.replace(&ba, &ab)
+        };
+        assert_ne!(line, swapped, "fixture row 0 carries both tags");
+        std::fs::write(&path, format!("{line}\n{swapped}\n")).expect("seed");
+
+        let sink = FocusSink::new(&path);
+        assert_eq!(sink.append(&[row]).expect("append"), (0, 1));
+        assert_eq!(sink.read_all().expect("read back").len(), 1);
     }
 
     #[test]

@@ -1,0 +1,26 @@
+[package]
+name = "ledgerr-spend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Turns provider billing exports into one FOCUS feed, and tracks compliance KPIs over it by tag."
+
+[dependencies]
+ledgerr-crypto-audit = { path = "../ledgerr-crypto-audit", default-features = false }
+chrono = { workspace = true }
+csv = "1"
+clap = { version = "4", features = ["derive", "env"] }
+rust_decimal = { workspace = true, features = ["serde-with-str"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+shellexpand = "3.1.0"
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+toml = "0.8"
+
+[[bin]]
+name = "ledgrrr-billing"
+path = "src/main.rs"
+
+[lints]
+workspace = true

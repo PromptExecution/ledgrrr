@@ -158,8 +158,9 @@ pub fn filter_tools_for_ring(
         .collect()
 }
 
-pub fn handle_focus_tool(arguments: &Value) -> Value {
+pub fn handle_focus_tool(service: &TurboLedgerService, arguments: &Value) -> Value {
     use crate::contract::parse_focus;
+    use crate::event_bus::ProjectEvent;
     use crate::focus_tool::{self, FocusToolInput, FocusToolRecord};
 
     let request = match parse_focus(arguments) {
@@ -263,6 +264,127 @@ pub fn handle_focus_tool(arguments: &Value) -> Value {
                 Err(err) => error_envelope(&ToolError::Internal(err)),
             }
         }
+        crate::contract::FocusArgs::AuditCrypto {
+            feed,
+            register,
+            policy,
+            as_of,
+        } => match focus_tool::audit_crypto(&feed, &register, policy.as_deref(), &as_of) {
+            Ok(report) => {
+                for asset in &report.assets {
+                    service
+                        .project_event_bus
+                        .fire(&ProjectEvent::crypto_verdict(
+                            &asset.id,
+                            &asset.product,
+                            asset.assessment.verdict.as_str(),
+                            &as_of,
+                        ));
+                }
+                focus_reply(Ok(focus_tool::audit_summary("audit_crypto", &report)))
+            }
+            Err(err) => focus_reply(Err(err)),
+        },
+        crate::contract::FocusArgs::IngestFocusFeed { feeds, format, allow_loss } => focus_reply(
+            focus_tool::ingest_focus_feed(&feeds, format, allow_loss).map(|summary| {
+                service.project_event_bus.fire(&ProjectEvent::spend_ingested(
+                    summary.rows,
+                    summary.added,
+                    summary.replaced,
+                    summary.periods.len(),
+                ));
+                json!(summary)
+            }),
+        ),
+        crate::contract::FocusArgs::RecordUsage {
+            record_id,
+            billing_account_id,
+            provider,
+            service_name,
+            sku_id,
+            billed_cost,
+            effective_cost,
+            currency,
+            quantity,
+            unit,
+            period_start,
+            period_end,
+            charge_category,
+            tags,
+            decision_id,
+        } => {
+            let record = ledgerr_spend::UsageRecord {
+                record_id,
+                billing_account_id,
+                provider,
+                service_name,
+                sku_id,
+                billed_cost,
+                effective_cost,
+                currency,
+                quantity,
+                unit,
+                period_start,
+                period_end,
+                charge_category,
+                tags,
+                decision_id,
+            };
+            focus_reply(
+                focus_tool::record_usage(&record)
+                    .map(|outcome| json!({"record_id": record.record_id, "outcome": outcome})),
+            )
+        }
+        crate::contract::FocusArgs::SpendStatus {
+            register,
+            policy,
+            kpis,
+            as_of,
+            group_by,
+            dry_run,
+        } => focus_reply(
+            focus_tool::spend_status(
+                &register,
+                policy.as_deref(),
+                kpis.as_deref(),
+                &as_of,
+                group_by.as_deref(),
+                dry_run,
+            )
+            .map(|report| {
+                let changed: Value = report
+                    .changes
+                    .iter()
+                    .map(|change| {
+                        let event = ProjectEvent::kpi_status(change);
+                        service.project_event_bus.fire(&event);
+                        json!({
+                            "kpi": change.now.id,
+                            "before": change.before.map(|state| state.as_str()),
+                            "status": change.now.status.as_str(),
+                        })
+                    })
+                    .collect();
+                let mut reply = focus_tool::audit_summary("spend_status", &report.audit);
+                if let Some(fields) = reply.as_object_mut() {
+                    fields.insert("kpis".into(), json!(report.kpis));
+                    fields.insert("totals".into(), json!(report.totals));
+                    fields.insert("changed".into(), changed);
+                    fields.insert("later_charges".into(), json!(report.later_charges));
+                }
+                reply
+            }),
+        ),
+        crate::contract::FocusArgs::KpiHistory { id } => focus_reply(
+            focus_tool::kpi_history(id.as_deref()).map(|history| json!({ "history": history })),
+        ),
+    }
+}
+
+fn focus_reply(result: Result<Value, String>) -> Value {
+    match result {
+        Ok(value) => json!({ "content": [text_content(value)], "isError": false }),
+        Err(err) => error_envelope(&ToolError::InvalidInput(err)),
     }
 }
 
@@ -4174,7 +4296,7 @@ pub fn dispatch_tool(service: &TurboLedgerService, tool_name: &str, arguments: &
         ONTOLOGY_TOOL => handle_ontology_tool(service, arguments),
         XERO_TOOL => handle_xero_tool(service, arguments),
         EVIDENCE_TOOL => handle_evidence_tool(service, arguments),
-        FOCUS_TOOL => handle_focus_tool(arguments),
+        FOCUS_TOOL => handle_focus_tool(service, arguments),
         BUDGET_TOOL => handle_budget_tool(arguments),
         GCP_BILLING_TOOL => handle_gcp_billing_tool(arguments),
         "l3dg3rr_list_accounts" => handle_list_accounts(service),

@@ -1,0 +1,18 @@
+{
+  "record_id": "example-0001",
+  "billing_account_id": "example-product",
+  "provider": "Example Product",
+  "service_name": "Example Inference",
+  "sku_id": "EXAMPLE-1",
+  "billed_cost": "1.50",
+  "currency": "AUD",
+  "quantity": "1500",
+  "unit": "Tokens",
+  "period_start": "2026-12-03T10:00:00+10:00",
+  "period_end": "2026-12-03T11:00:00+10:00",
+  "tags": {
+    "kpi": "ledgrrr",
+    "org": "example"
+  },
+  "decision_id": "decision-0001"
+}

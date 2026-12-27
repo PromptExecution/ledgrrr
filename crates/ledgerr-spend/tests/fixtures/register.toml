@@ -1,0 +1,12 @@
+schema = 1
+
+[[asset]]
+id = "artifact-signing"
+product = "platform"
+match = { ServiceName = "(?i)^(trusted|artifact) signing$" }
+
+[[asset.use]]
+purpose = "code-signing"
+algorithm = "RSA-4096"
+evidence = "https://www.microsoft.com/pkiops/certs/Microsoft%20ID%20Verified%20Code%20Signing%20PCA%202021.crt"
+checked = "2026-12-27"

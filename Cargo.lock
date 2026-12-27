@@ -5190,6 +5190,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ledgerr-crypto-audit"
+version = "1.10.0"
+dependencies = [
+ "arc-kit-au",
+ "aws-lc-rs",
+ "chrono",
+ "clap",
+ "ledgerr-focus",
+ "ledgerr-gcp-billing",
+ "regex",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 0.8.2",
+]
+
+[[package]]
 name = "ledgerr-desktop-agent"
 version = "1.10.0"
 dependencies = [
@@ -5306,11 +5326,13 @@ dependencies = [
  "lazily",
  "ledger-core",
  "ledgerr-cloud",
+ "ledgerr-crypto-audit",
  "ledgerr-focus",
  "ledgerr-gcp-billing",
  "ledgerr-llm",
  "ledgerr-mcp",
  "ledgerr-mcp-core",
+ "ledgerr-spend",
  "ledgerr-xero",
  "msft-agent-gov-ledgrrr",
  "ofx-rs",
@@ -5356,6 +5378,23 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "ledgerr-spend"
+version = "1.10.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "csv",
+ "ledgerr-crypto-audit",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "shellexpand",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 0.8.2",
 ]
 
 [[package]]

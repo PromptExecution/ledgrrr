@@ -105,6 +105,9 @@ Published MCP surface rule:
 - Default `tools/list` exposes **12** top-level `ledgerr_*` capability families: `ledgerr_documents`, `ledgerr_review`, `ledgerr_reconciliation`, `ledgerr_workflow`, `ledgerr_audit`, `ledgerr_tax`, `ledgerr_ontology`, `ledgerr_xero`, `ledgerr_focus`, `ledgerr_evidence`, `ledgerr_schema`, `ledgerr_manifest`.
 - `ledgerr_evidence` — arc-kit-au evidence traceability graph (actions: `summary`, `list_nodes`, `node_detail`).
 - `ledgerr_focus` — FOCUS (FinOps Cost Usage Spec) v1.3 cost/usage analysis (always-on core capability, no feature gate).
+  - `audit_crypto` labels every charge compliant or non-compliant with a post-quantum policy and fires a `crypto_verdict` project event per asset. Signed audits are CLI-only: `just crypto-audit`; ledgrrr's own cryptography: `just crypto-self-audit` (see `crates/ledgerr-crypto-audit/README.md`).
+  - `ingest_focus_feed`, `record_usage`, `spend_status` and `kpi_history` keep one FOCUS feed below `LEDGRRR_AUDIT_DIR`, total it by tag and track KPIs; a changed KPI fires one `kpi_status` project event.
+  - Quick note: `just mvp-check` proves this end to end against the real MCP server; add `--feed --format --register --kpis --as-of` to print the status of your own files (see `scripts/mvp-check.py`).
 - `ledgerr_schema` — runtime schema extensibility for custom ontology kinds.
 - `ledgerr_manifest` — canonical visualization manifest export.
 - Use required `action` parameters to expose sub-operations while keeping major capability families visible.

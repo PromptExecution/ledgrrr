@@ -31,6 +31,8 @@ members = [
   "crates/reqif-mcp-spike",
   "crates/ledgerr-cloud",
   "crates/ledgerr-gcp-billing",
+  "crates/ledgerr-crypto-audit",
+  "crates/ledgerr-spend",
   "crates/kr0ki-core",
 ]
 resolver = "2"

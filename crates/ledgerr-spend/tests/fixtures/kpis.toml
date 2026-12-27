@@ -1,0 +1,22 @@
+schema = 1
+
+[[kpi]]
+id = "ledgrrr-pqc"
+select = { "tag:kpi" = "^ledgrrr$" }
+metric = "compliant_share"
+currency = "AUD"
+min = "100"
+
+[[kpi]]
+id = "ledgrrr-assessed"
+select = { "tag:kpi" = "^ledgrrr$" }
+metric = "assessed_share"
+currency = "AUD"
+min = "100"
+
+[[kpi]]
+id = "ledgrrr-budget"
+select = { "tag:kpi" = "^ledgrrr$" }
+metric = "billed"
+currency = "AUD"
+max = "20"

@@ -64,6 +64,55 @@ impl ProjectEvent {
         Self { kind: "task_updated".to_string(), attrs }
     }
 
+    /// Convenience: build a `crypto_verdict` event (one register asset's post-quantum verdict).
+    pub fn crypto_verdict(asset: &str, product: &str, verdict: &str, as_of: &str) -> Self {
+        Self {
+            kind: "crypto_verdict".to_string(),
+            attrs: vec![
+                ("asset".to_string(), asset.to_string()),
+                ("product".to_string(), product.to_string()),
+                ("verdict".to_string(), verdict.to_string()),
+                ("as_of".to_string(), as_of.to_string()),
+            ],
+        }
+    }
+
+    /// Convenience: build a `spend_ingested` event (one billing export imported).
+    pub fn spend_ingested(rows: usize, added: usize, replaced: usize, periods: usize) -> Self {
+        Self {
+            kind: "spend_ingested".to_string(),
+            attrs: vec![
+                ("rows".to_string(), rows.to_string()),
+                ("added".to_string(), added.to_string()),
+                ("replaced".to_string(), replaced.to_string()),
+                ("periods".to_string(), periods.to_string()),
+            ],
+        }
+    }
+
+    /// Convenience: build a `kpi_status` event. `before` and `value` are `none` when there is none.
+    pub fn kpi_status(change: &ledgerr_spend::KpiChange) -> Self {
+        let now = &change.now;
+        let none = || "none".to_string();
+        Self {
+            kind: "kpi_status".to_string(),
+            attrs: vec![
+                ("kpi".to_string(), now.id.clone()),
+                ("status".to_string(), now.status.as_str().to_string()),
+                (
+                    "before".to_string(),
+                    change.before.map_or_else(none, |s| s.as_str().to_string()),
+                ),
+                (
+                    "value".to_string(),
+                    now.value.map_or_else(none, |v| v.to_string()),
+                ),
+                ("target".to_string(), now.target.clone()),
+                ("as_of".to_string(), now.as_of.to_string()),
+            ],
+        }
+    }
+
     /// Convenience: build a `lifecycle_transition` event.
     pub fn lifecycle_transition(from: &str, to: &str) -> Self {
         Self {
@@ -143,7 +192,8 @@ impl ProjectEventBus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegisterProjectHookRequest {
     /// The event kind to subscribe to: `"tool_called"`, `"task_created"`,
-    /// `"task_done"`, `"lifecycle_transition"`, or `"*"` for all events.
+    /// `"task_done"`, `"lifecycle_transition"`, `"crypto_verdict"`, `"spend_ingested"`,
+    /// `"kpi_status"`, or `"*"` for all events.
     pub event_kind: String,
     /// Optional tag stored in the response for caller correlation.
     pub tag: Option<String>,
