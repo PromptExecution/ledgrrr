@@ -13,6 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Our runner image ships rustup, so nothing puts cargo's install folder on PATH and cargo-kani is not found.
+      - run: echo "${CARGO_HOME:-$HOME/.cargo}/bin" >>"$GITHUB_PATH"
+
       - name: Run Kani harnesses
         uses: model-checking/kani-github-action@v1
         with:
