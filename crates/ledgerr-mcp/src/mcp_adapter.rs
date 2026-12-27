@@ -1359,6 +1359,15 @@ pub fn handle_reconciliation_tool(service: &TurboLedgerService, arguments: &Valu
     }
 }
 
+fn task_named<'a>(
+    store: &'a mut std::collections::BTreeMap<String, crate::TaskEntry>,
+    name: &str,
+) -> Result<&'a mut crate::TaskEntry, ToolError> {
+    store
+        .get_mut(name)
+        .ok_or_else(|| ToolError::InvalidInput(format!("task '{name}' not found")))
+}
+
 #[cfg(feature = "legacy")]
 pub fn handle_workflow_tool(service: &TurboLedgerService, arguments: &Value) -> Value {
     let request = match contract::parse_workflow(arguments) {
@@ -1416,13 +1425,15 @@ pub fn handle_workflow_tool(service: &TurboLedgerService, arguments: &Value) -> 
                 status: "pending".to_string(),
                 notes: Vec::new(),
             };
-            {
-                let mut store = service.task_store.lock()
-                    .expect("task_store lock poisoned");
+            let created = service.change_tasks(|store| {
                 if store.contains_key(&name) {
-                    return json!({"content":[text_content(json!({"error": format!("task '{}' already exists", name)}))], "isError": true});
+                    return Err(crate::ToolError::InvalidInput(format!("task '{name}' already exists")));
                 }
                 store.insert(name.clone(), entry);
+                Ok(())
+            });
+            if let Err(err) = created {
+                return error_envelope(&err);
             }
             service.project_event_bus.fire(
                 &ProjectEvent::task_created(&name, description.as_deref().unwrap_or("")),
@@ -1432,14 +1443,9 @@ pub fn handle_workflow_tool(service: &TurboLedgerService, arguments: &Value) -> 
         }
 
         WorkflowArgs::TaskList => {
-            let tasks: Vec<serde_json::Value> = {
-                let store = service.task_store.lock()
-                    .expect("task_store lock poisoned");
-                store.values().map(|t| json!({
-                    "name": t.name,
-                    "status": t.status,
-                    "description": t.description,
-                })).collect()
+            let tasks: Vec<_> = match service.tasks() {
+                Ok(tasks) => tasks.into_values().collect(),
+                Err(err) => return error_envelope(&err),
             };
             service.fire_tool_event("ledgerr_workflow", "task_list", true);
             json!({"content":[text_content(json!({"tasks": tasks, "count": tasks.len()}))], "isError": false})
@@ -1447,18 +1453,12 @@ pub fn handle_workflow_tool(service: &TurboLedgerService, arguments: &Value) -> 
 
         WorkflowArgs::TaskDone { name } => {
             use crate::event_bus::ProjectEvent;
-            let found = {
-                let mut store = service.task_store.lock()
-                    .expect("task_store lock poisoned");
-                if let Some(t) = store.get_mut(&name) {
-                    t.status = "done".to_string();
-                    true
-                } else {
-                    false
-                }
-            };
-            if !found {
-                return json!({"content":[text_content(json!({"error": format!("task '{}' not found", name)}))], "isError": true});
+            let done = service.change_tasks(|store| {
+                task_named(store, &name)?.status = "done".to_string();
+                Ok(())
+            });
+            if let Err(err) = done {
+                return error_envelope(&err);
             }
             service.project_event_bus.fire(&ProjectEvent::task_done(&name));
             service.fire_tool_event("ledgerr_workflow", "task_done", true);
@@ -1467,21 +1467,14 @@ pub fn handle_workflow_tool(service: &TurboLedgerService, arguments: &Value) -> 
 
         WorkflowArgs::TaskUpdate { name, status, note } => {
             use crate::event_bus::ProjectEvent;
-            let found = {
-                let mut store = service.task_store.lock()
-                    .expect("task_store lock poisoned");
-                if let Some(t) = store.get_mut(&name) {
-                    t.status = status.clone();
-                    if let Some(ref n) = note {
-                        t.notes.push(n.clone());
-                    }
-                    true
-                } else {
-                    false
-                }
-            };
-            if !found {
-                return json!({"content":[text_content(json!({"error": format!("task '{}' not found", name)}))], "isError": true});
+            let updated = service.change_tasks(|store| {
+                let task = task_named(store, &name)?;
+                task.status = status.clone();
+                task.notes.extend(note.clone());
+                Ok(())
+            });
+            if let Err(err) = updated {
+                return error_envelope(&err);
             }
             service.project_event_bus.fire(
                 &ProjectEvent::task_updated(&name, &status, note.as_deref()),

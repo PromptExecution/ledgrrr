@@ -133,7 +133,7 @@ impl TaskStatusStore {
     }
 
     /// Update the store from a task management event.
-    fn apply_task(&self, event: &PmHookEvent) {
+    pub(crate) fn apply_task(&self, event: &PmHookEvent) {
         let mut map = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         match event {
             PmHookEvent::TaskCreated { task_id, .. } => {

@@ -534,7 +534,7 @@ impl Default for PersistedServiceState {
     }
 }
 
-/// A tracked project task stored in `TurboLedgerService::task_store`.
+/// A tracked project task. The JSON sidecar is the store, see `TurboLedgerService::tasks`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskEntry {
     pub name: String,
@@ -557,8 +557,6 @@ pub struct TurboLedgerService {
     document_registry: Mutex<BTreeMap<String, DocumentRecord>>,
     /// Evidence graph for provenance tracking (arc-kit-au).
     pub(crate) evidence: Mutex<arc_kit_au::EvidenceGraph>,
-    /// In-memory task store: name → TaskEntry. Drives ProjectEventBus hooks.
-    pub(crate) task_store: Mutex<BTreeMap<String, TaskEntry>>,
     /// PM event chart — mirrors HsmMachine advances and fires
     /// "lifecycle_transition" entry actions to drive ProjectEventBus dispatch.
     /// None on chart-def failure (graceful degradation to direct dispatch).
@@ -735,8 +733,17 @@ impl TurboLedgerService {
             persisted_state_path(service_path).with_extension("evidence.json")
         };
 
+        let tasks = load_tasks(&tasks_path(std::path::Path::new(&manifest.session.workbook_path)))?;
+
         let project_event_bus = Arc::new(ProjectEventBus::default());
         let task_status_store = pm_hooks::TaskStatusStore::new();
+        for task in tasks.values() {
+            task_status_store.apply_task(&pm_hooks::PmHookEvent::TaskUpdated {
+                task_id: task.name.clone(),
+                status: task.status.clone(),
+                note: None,
+            });
+        }
         pm_hooks::PmHookDispatcher::new(vec![
             Box::new(pm_hooks::LoggingPmHookHandler),
             Box::new(pm_hooks::TaskStatusPmHookHandler::new(task_status_store.clone())),
@@ -756,7 +763,6 @@ impl TurboLedgerService {
                     .load()
                     .unwrap_or_else(|_| arc_kit_au::EvidenceGraph::new()),
             ),
-            task_store: Mutex::new(BTreeMap::new()),
             hsm_chart: Mutex::new(hsm::HsmChart::new().ok()),
             task_status_store,
             #[cfg(feature = "xero")]
@@ -855,6 +861,37 @@ impl TurboLedgerService {
             fires_on,
             reason: None,
         })
+    }
+
+    /// The tasks by name, as they are on disk now. Nothing is kept in memory, because
+    /// every stdio client starts a server of its own on the same workbook.
+    pub(crate) fn tasks(&self) -> Result<BTreeMap<String, TaskEntry>, ToolError> {
+        load_tasks(&tasks_path(self.workbook_path()))
+    }
+
+    /// Apply one change to the tasks on disk, one server at a time. If the change or
+    /// the write fails, the tasks stay as they were.
+    pub(crate) fn change_tasks(
+        &self,
+        change: impl FnOnce(&mut BTreeMap<String, TaskEntry>) -> Result<(), ToolError>,
+    ) -> Result<(), ToolError> {
+        let path = tasks_path(self.workbook_path());
+        // The tasks file itself is replaced at every write, so the lock needs its own file.
+        let lock_path = path.with_extension("lock");
+        let locked = || {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let file = std::fs::File::create(&lock_path)?;
+            file.lock()?;
+            Ok::<_, std::io::Error>(file)
+        };
+        let _lock = locked().map_err(|e| {
+            ToolError::Internal(format!("failed to lock '{}': {e}", lock_path.display()))
+        })?;
+        let mut tasks = load_tasks(&path)?;
+        change(&mut tasks)?;
+        write_json_atomically(&path, &tasks)
     }
 
     fn state_sidecar_path(&self) -> PathBuf {
@@ -3178,9 +3215,41 @@ fn load_persisted_state(
     Ok(state)
 }
 
+fn tasks_path(workbook_path: &std::path::Path) -> PathBuf {
+    persisted_state_path(workbook_path).with_extension("tasks.json")
+}
+
+/// A missing file is an empty list. A damaged one is an error: starting empty
+/// would replace every task at the next change.
+fn load_tasks(path: &std::path::Path) -> Result<BTreeMap<String, TaskEntry>, ToolError> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => {
+            return Err(ToolError::Internal(format!(
+                "failed to read tasks '{}': {e}",
+                path.display()
+            )))
+        }
+    };
+    serde_json::from_slice(&bytes).map_err(|e| {
+        ToolError::Internal(format!(
+            "failed to parse tasks '{}': {e}. Repair the file, or move it away to start with an empty task list",
+            path.display()
+        ))
+    })
+}
+
 fn persist_state_to_path(
     sidecar_path: &std::path::Path,
     state: &PersistedServiceState,
+) -> Result<(), ToolError> {
+    write_json_atomically(sidecar_path, state)
+}
+
+fn write_json_atomically(
+    sidecar_path: &std::path::Path,
+    state: &impl Serialize,
 ) -> Result<(), ToolError> {
     if let Some(parent) = sidecar_path
         .parent()
@@ -3202,7 +3271,13 @@ fn persist_state_to_path(
         tmp_os_string.push(".tmp");
         tmp_os_string.into()
     };
-    std::fs::write(&tmp_path, &bytes).map_err(|e| {
+    // Flushed before the rename: after a power cut some file systems otherwise
+    // keep the new name with an empty file behind it.
+    let written = std::fs::File::create(&tmp_path).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, &bytes)?;
+        file.sync_all()
+    });
+    written.map_err(|e| {
         ToolError::Internal(format!(
             "failed to write persisted state temp file '{}': {e}",
             tmp_path.display()
