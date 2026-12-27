@@ -1,0 +1,108 @@
+# ledgrrr's own cryptography, from this repository's source. Matched on `cargo-crate` (a crate in
+# Cargo.lock) or `component` (something that is not a crate). tests/self_audit.rs fails when
+# Cargo.lock gains a quantum-vulnerable crate that no asset here covers.
+schema = 1
+
+[[asset]]
+id = "ledgrrr-attestation"
+product = "ledgrrr"
+match = { component = "^ledgrrr-attestation$" }
+[[asset.use]]
+purpose = "sign audit attestations"
+algorithm = "ML-DSA-87"
+evidence = "crates/ledgerr-crypto-audit/src/attest.rs"
+checked = "2026-12-27"
+[[asset.use]]
+purpose = "hash audited files"
+algorithm = "SHA-384"
+evidence = "crates/ledgerr-crypto-audit/src/lib.rs (sha384_hex)"
+checked = "2026-12-27"
+
+# All outbound HTTPS (reqwest, ureq, quinn). The peer's certificate decides the signature
+# algorithm and public CAs issue only RSA and ECDSA. The default MCP server builds rustls with the
+# ring provider, which has no ML-KEM. aws-lc is the provider for the desktop dependencies; schannel
+# and security-framework only read the operating system's trusted roots.
+[[asset]]
+id = "tls-client"
+product = "ledgrrr"
+match = { cargo-crate = "^(rustls|rustls-webpki|ring|aws-lc-rs|aws-lc-sys|schannel|security-framework)$" }
+[[asset.use]]
+purpose = "TLS key exchange"
+algorithm = "X25519"
+evidence = "Cargo.toml: reqwest feature rustls-tls; cargo tree -p ledgerr-mcp -i rustls -e features"
+checked = "2026-12-27"
+[[asset.use]]
+purpose = "TLS server certificates"
+algorithm = "ECDSA"
+evidence = "Cargo.lock: rustls-webpki verifies the public web PKI"
+checked = "2026-12-27"
+[[asset.use]]
+purpose = "TLS server certificates"
+algorithm = "RSA"
+evidence = "Cargo.lock: rustls-webpki verifies the public web PKI"
+checked = "2026-12-27"
+
+# Every governed agent gets an Ed25519 key pair and a DID. The key is generated for each gateway;
+# nothing in crates/ calls sign or verify with it today.
+[[asset]]
+id = "agent-identity"
+product = "ledgrrr"
+match = { cargo-crate = "^(ed25519-dalek|ed25519|curve25519-dalek)$" }
+[[asset.use]]
+purpose = "agent identity key pair"
+algorithm = "Ed25519"
+evidence = "vendor/agentmesh-b00t/src/identity.rs"
+checked = "2026-12-27"
+
+# Only with ledger-core's optional `nats-service` feature.
+[[asset]]
+id = "nats-auth"
+product = "ledgrrr"
+match = { cargo-crate = "^nkeys$" }
+[[asset.use]]
+purpose = "NATS client authentication"
+algorithm = "Ed25519"
+evidence = "crates/ledger-core/Cargo.toml: async-nats, feature nats-service"
+checked = "2026-12-27"
+
+[[asset]]
+id = "windows-test-signing"
+product = "ledgrrr"
+match = { component = "^windows-test-signing$" }
+[[asset.use]]
+purpose = "MSIX test package signature"
+algorithm = "RSA-2048"
+evidence = "scripts/windows-package.ps1: New-SelfSignedCertificate default key, signtool /fd SHA256"
+checked = "2026-12-27"
+
+# SHA-256 is not broken by a quantum computer; the policy asks for SHA-384 or stronger.
+[[asset]]
+id = "sha-256-integrity"
+product = "ledgrrr"
+match = { component = "^sha-256-integrity$" }
+[[asset.use]]
+purpose = "revision hashes"
+algorithm = "SHA-256"
+evidence = "crates/ledgrrr-revision-io/src/revision.rs"
+checked = "2026-12-27"
+[[asset.use]]
+purpose = "Xero OAuth PKCE challenge"
+algorithm = "SHA-256"
+evidence = "crates/ledgerr-xero/src/auth.rs"
+checked = "2026-12-27"
+[[asset.use]]
+purpose = "governance audit chain and HTTP session HMAC"
+algorithm = "SHA-256"
+evidence = "vendor/agentmesh-b00t/src/audit.rs, vendor/agentmesh-mcp-b00t/src/mcp/session.rs"
+checked = "2026-12-27"
+
+# BLAKE3 is in neither the policy nor the algorithm table, so this stays unassessed.
+[[asset]]
+id = "content-identity"
+product = "ledgrrr"
+match = { component = "^content-identity$" }
+[[asset.use]]
+purpose = "transaction, evidence and document ids"
+algorithm = "BLAKE3"
+evidence = "crates/arc-kit-au/src/node.rs (content_hash)"
+checked = "2026-12-27"

@@ -824,3 +824,19 @@ sysml-owner-live:
 sysml-p2-live:
     SYSML_API_URL="${SYSML_API_URL:-http://127.0.0.1:19000}" \
     cargo test -p ledgrrr-sysml-adapter --test live_roundtrip --locked -- --test-threads=1 --nocapture
+
+# ─── Post-quantum spending audit ──────────────────────────────────────────────
+
+# Label every charge in a FOCUS JSONL feed against a post-quantum policy. Extra flags pass
+# through, e.g. --policy, --sign-key, --previous, --require-compliant.
+crypto-audit feed register out-dir *flags:
+    cargo run -q -p ledgerr-crypto-audit -- audit --feed "{{feed}}" --register "{{register}}" \
+        --out-dir "{{out-dir}}" --as-of "$(date -u +%F)" {{flags}}
+
+# ledgrrr's own cryptography: vulnerable crates in Cargo.lock, then a verdict per component.
+# There is no spending in it, so the feed is empty.
+crypto-self-audit:
+    cargo run -q -p ledgerr-crypto-audit -- scan-lock Cargo.lock
+    cargo run -q -p ledgerr-crypto-audit -- audit --feed /dev/null --register crates/ledgerr-crypto-audit/self/register.toml \
+        --out-dir target/crypto-self-audit --as-of "$(date -u +%F)"
+    cat target/crypto-self-audit/report.md
