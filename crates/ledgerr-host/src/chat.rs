@@ -174,7 +174,7 @@ pub enum ChatEvent {
 
 /// A mutation tool call the model requested, held back from dispatch until
 /// the operator explicitly approves or rejects it via a Tauri command (see
-/// `bin/tauri/commands.rs::confirm_pending_tool_call`). Never dispatched off
+/// `host_tauri/commands.rs::confirm_pending_tool_call`). Never dispatched off
 /// raw model output — see `chat_tools::is_mutation_tool`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingToolCall {
@@ -252,7 +252,7 @@ pub enum ToolLoopOutcome {
 /// directly) so the whole loop — including the turn-budget cap and the
 /// confirmation gate — is unit-testable with a fake backend, without a live
 /// model endpoint or a `TurboLedgerService`/Tauri `AppState`. See
-/// `bin/tauri/commands.rs` for the real wiring. Allowlist enforcement lives
+/// `host_tauri/commands.rs` for the real wiring. Allowlist enforcement lives
 /// in `dispatch`, not here: this loop calls whatever `dispatch` returns for
 /// any read-only tool name the model asks for and feeds that back as the
 /// tool result, same as a rejection. `dispatch` is never called for a

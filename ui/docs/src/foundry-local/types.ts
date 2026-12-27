@@ -1,6 +1,6 @@
 // These interfaces mirror Rust structs that cross the Tauri IPC boundary as
 // plain JSON-encoded strings (see `desktop_json` in
-// crates/ledgerr-host/src/bin/tauri/commands.rs), so tauri-specta does not
+// crates/ledgerr-host/src/host_tauri/commands.rs), so tauri-specta does not
 // generate typed bindings for them in crates/ui/bindings.ts — the commands'
 // return type is just `Result<String, String>`. Keep these in sync by hand
 // with their Rust sources:

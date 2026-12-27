@@ -16,7 +16,7 @@ import type {
 /**
  * Foundry Local status display + plan-before-mutation install-assist.
  *
- * Backed by three Tauri commands (crates/ledgerr-host/src/bin/tauri/commands.rs):
+ * Backed by three Tauri commands (crates/ledgerr-host/src/host_tauri/commands.rs):
  *   - get_desktop_status              -> LedgrrrStatus (this module reads .foundry_local)
  *   - get_foundry_local_install_plan  -> FoundryInstallPlan
  *   - foundry_local_install_action    -> FoundryInstallResult (only after explicit user confirm)

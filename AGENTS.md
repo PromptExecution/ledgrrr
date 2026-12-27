@@ -689,7 +689,7 @@ Each operator correction = 1 context burn unit. Two corrections in one task = sp
 #### Pattern: VZ Panel Integration (reference implementation)
 
 The 2026-05-13 Tauri Cytoscape integration is the canonical example of what NOT to do (all inline) and what TO do (the correct sequence would have been):
-1. Explore: read `crates/ledgerr-host/src/bin/tauri/`, `ui/main.js`, `Justfile` wsl2-pwsh-* recipes
+1. Explore: read `crates/ledgerr-host/src/host_tauri/`, `ui/main.js`, `Justfile` wsl2-pwsh-* recipes
 2. rust-craftsman: add `holon-viz` dep + `get_holon_viz_graph` command to `commands.rs` + register in `main.rs`
 3. general-purpose: patch `ui/main.js` PANELS + `initVizPanel()` + `index.html` CDN
 4. general-purpose: write `scripts/test-holon-viz.ps1` + Justfile recipes
