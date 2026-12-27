@@ -64,6 +64,19 @@ impl ProjectEvent {
         Self { kind: "task_updated".to_string(), attrs }
     }
 
+    /// Convenience: build a `crypto_verdict` event (one register asset's post-quantum verdict).
+    pub fn crypto_verdict(asset: &str, product: &str, verdict: &str, as_of: &str) -> Self {
+        Self {
+            kind: "crypto_verdict".to_string(),
+            attrs: vec![
+                ("asset".to_string(), asset.to_string()),
+                ("product".to_string(), product.to_string()),
+                ("verdict".to_string(), verdict.to_string()),
+                ("as_of".to_string(), as_of.to_string()),
+            ],
+        }
+    }
+
     /// Convenience: build a `lifecycle_transition` event.
     pub fn lifecycle_transition(from: &str, to: &str) -> Self {
         Self {
@@ -143,7 +156,7 @@ impl ProjectEventBus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegisterProjectHookRequest {
     /// The event kind to subscribe to: `"tool_called"`, `"task_created"`,
-    /// `"task_done"`, `"lifecycle_transition"`, or `"*"` for all events.
+    /// `"task_done"`, `"lifecycle_transition"`, `"crypto_verdict"`, or `"*"` for all events.
     pub event_kind: String,
     /// Optional tag stored in the response for caller correlation.
     pub tag: Option<String>,

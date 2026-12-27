@@ -1,6 +1,7 @@
 //! MCP tool adapter for `ledgerr_focus` — FOCUS v1.3 cost/usage records.
 //!
-//! Actions: append_focus_record, query_focus_summary, compute_focus_delta, experiment_score.
+//! Actions: append_focus_record, query_focus_summary, compute_focus_delta, experiment_score,
+//! audit_crypto.
 //! All actions accept JSON input and return JSON output via the MCP contract.
 //!
 //! # Persistence
@@ -71,6 +72,27 @@ pub fn handle_focus_tool(input: FocusToolInput) -> Result<FocusToolOutput, Strin
         "experiment_score" => handle_experiment_score(input),
         other => Err(format!("unknown focus action: {other}")),
     }
+}
+
+/// Post-quantum audit of a feed on disk. Read-only: nothing is written or signed.
+pub fn audit_crypto(
+    feed: &str,
+    register: &str,
+    policy: Option<&str>,
+    as_of: &str,
+) -> Result<ledgerr_crypto_audit::AuditReport, String> {
+    use ledgerr_crypto_audit::{audit, read_feed, Policy, Register, DEFAULT_POLICY};
+    let read = |path: &str| {
+        std::fs::read(shellexpand::tilde(path).as_ref()).map_err(|e| format!("{path}: {e}"))
+    };
+    let as_of = as_of
+        .parse()
+        .map_err(|_| format!("as_of: expected YYYY-MM-DD, got `{as_of}`"))?;
+    let policy = policy.map_or_else(|| Ok(DEFAULT_POLICY.to_vec()), read)?;
+    let register = Register::load(&read(register)?).map_err(|e| e.to_string())?;
+    let policy = Policy::load(&policy).map_err(|e| e.to_string())?;
+    let charges = read_feed(&read(feed)?).map_err(|e| e.to_string())?;
+    audit(&charges, &register, &policy, as_of).map_err(|e| e.to_string())
 }
 
 /// Convert a `FocusToolRecord` into a `CostAndUsageRow`, returning an error if

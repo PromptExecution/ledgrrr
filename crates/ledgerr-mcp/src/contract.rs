@@ -164,12 +164,13 @@ pub const PUBLISHED_TOOLS: [ToolContractSpec; 16] = [
     },
     ToolContractSpec {
         name: FOCUS_TOOL,
-        purpose: "FOCUS (FinOps Cost Usage Spec) v1.3 cost/usage records, FocusDelta comparison, experiment scoring",
+        purpose: "FOCUS (FinOps Cost Usage Spec) v1.3 cost/usage records, FocusDelta comparison, experiment scoring, post-quantum spending audit",
         actions: &[
             "append_focus_record",
             "query_focus_summary",
             "compute_focus_delta",
             "experiment_score",
+            "audit_crypto",
         ],
     },
     ToolContractSpec {
@@ -962,6 +963,20 @@ pub enum FocusArgs {
         personality: Option<String>,
         /// Experiment variant label (e.g. "control", "treatment").
         variant: Option<String>,
+    },
+    /// Judge every charge in a FOCUS feed against a post-quantum cryptography policy.
+    /// Read-only: writes nothing and never signs. Fires one `crypto_verdict` project event per
+    /// register asset.
+    #[serde(rename = "audit_crypto")]
+    AuditCrypto {
+        /// Path to a JSONL feed, one FOCUS row per line.
+        feed: String,
+        /// Path to the cryptography register (TOML).
+        register: String,
+        /// Path to the policy (TOML); the built-in ASD ISM target when absent.
+        policy: Option<String>,
+        /// Date the audit speaks for, YYYY-MM-DD.
+        as_of: String,
     },
 }
 

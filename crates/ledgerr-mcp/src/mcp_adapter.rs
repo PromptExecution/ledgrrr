@@ -158,7 +158,7 @@ pub fn filter_tools_for_ring(
         .collect()
 }
 
-pub fn handle_focus_tool(arguments: &Value) -> Value {
+pub fn handle_focus_tool(service: &TurboLedgerService, arguments: &Value) -> Value {
     use crate::contract::parse_focus;
     use crate::focus_tool::{self, FocusToolInput, FocusToolRecord};
 
@@ -263,6 +263,44 @@ pub fn handle_focus_tool(arguments: &Value) -> Value {
                 Err(err) => error_envelope(&ToolError::Internal(err)),
             }
         }
+        crate::contract::FocusArgs::AuditCrypto {
+            feed,
+            register,
+            policy,
+            as_of,
+        } => match focus_tool::audit_crypto(&feed, &register, policy.as_deref(), &as_of) {
+            Ok(report) => {
+                for asset in &report.assets {
+                    service
+                        .project_event_bus
+                        .fire(&crate::event_bus::ProjectEvent::crypto_verdict(
+                            &asset.id,
+                            &asset.product,
+                            asset.assessment.verdict.as_str(),
+                            &as_of,
+                        ));
+                }
+                // Everything except the per-charge rows, which can run to thousands.
+                json!({
+                    "content": [text_content(json!({
+                        "action": "audit_crypto",
+                        "engine": report.engine,
+                        "as_of": report.as_of,
+                        "policy": format!("{}@{}", report.policy_id, report.policy_version),
+                        "headline": report.headline,
+                        "satisfied": report.satisfied,
+                        "charges": report.charges.len(),
+                        "tag_conflicts":
+                            report.charges.iter().filter(|c| c.tag_conflict.is_some()).count(),
+                        "currencies": report.currencies,
+                        "assets": report.assets,
+                        "unassessed_services": report.unassessed_services,
+                    }))],
+                    "isError": false
+                })
+            }
+            Err(err) => error_envelope(&ToolError::InvalidInput(err)),
+        },
     }
 }
 
@@ -4181,7 +4219,7 @@ pub fn dispatch_tool(service: &TurboLedgerService, tool_name: &str, arguments: &
         ONTOLOGY_TOOL => handle_ontology_tool(service, arguments),
         XERO_TOOL => handle_xero_tool(service, arguments),
         EVIDENCE_TOOL => handle_evidence_tool(service, arguments),
-        FOCUS_TOOL => handle_focus_tool(arguments),
+        FOCUS_TOOL => handle_focus_tool(service, arguments),
         BUDGET_TOOL => handle_budget_tool(arguments),
         GCP_BILLING_TOOL => handle_gcp_billing_tool(arguments),
         "l3dg3rr_list_accounts" => handle_list_accounts(service),

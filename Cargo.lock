@@ -5326,6 +5326,7 @@ dependencies = [
  "lazily",
  "ledger-core",
  "ledgerr-cloud",
+ "ledgerr-crypto-audit",
  "ledgerr-focus",
  "ledgerr-gcp-billing",
  "ledgerr-llm",
