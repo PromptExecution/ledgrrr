@@ -101,6 +101,11 @@ test:
     cargo build -p ledgerr-mcp --bin mcp-outcome-test
     ./target/debug/mcp-outcome-test
 
+# Test the registry of who may spend money.
+spend-authority-test:
+    cargo test -p ledgerr-spend-authority
+    cargo clippy -p ledgerr-spend-authority --all-targets -- -D warnings
+
 # Test the provider-neutral durable revision owner.
 revision-io-test:
     cargo test -p ledgrrr-revision-io

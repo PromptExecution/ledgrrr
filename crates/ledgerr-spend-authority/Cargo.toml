@@ -1,0 +1,26 @@
+[package]
+name = "ledgerr-spend-authority"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Registry of who may spend money on what, for how long and up to what limit. Enforcement points hold short-lived copies."
+
+[dependencies]
+chrono = { workspace = true }
+clap = { version = "4", features = ["derive", "env"] }
+rusqlite = { workspace = true }
+rust_decimal = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+toml = "0.8"
+
+[[bin]]
+name = "ledgrrr-spend"
+path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
