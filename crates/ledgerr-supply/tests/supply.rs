@@ -775,6 +775,11 @@ fn a_number_nobody_counted_is_not_verified() {
     assert_eq!((i.last_verified, i.differences.len()), (None, 1));
     let i = with(count("40", "2026-01-10", site.clone()), "40");
     assert_eq!(i.last_verified, Some(day("2026-01-10")), "borne out");
+    let mut least = count("5", "2026-01-10", site.clone());
+    least["at_least"] = true.into();
+    let i = with(least.clone(), "300");
+    assert_eq!((i.last_verified, i.differences.len()), (None, 0));
+    assert_eq!(owned(&[least]).last_verified, Some(day("2026-01-10")));
 
     let i = with(count("40", "2026-01-10", bin), "400");
     assert_eq!(

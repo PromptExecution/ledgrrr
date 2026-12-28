@@ -217,7 +217,8 @@ pub(crate) fn inventory(
         };
         let mut used = used.clone();
         used.last_verified = facts()
-            .filter(|s| !s.contradicts(&used))
+            // "At least 5" does not bear out 300.
+            .filter(|s| s.told_by == used.told_by || (s.quantity == used.quantity && !s.at_least))
             .filter_map(|s| s.last_verified)
             .max();
         for other in facts().filter(|s| s.told_by != used.told_by && s.contradicts(&used)) {
