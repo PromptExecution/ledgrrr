@@ -23,10 +23,19 @@ ledgrrr-supply gaps                     # what still has to be found out: part, 
 | `estimate` | reasoned; its note says how. Used only where nothing better is on file |
 | `unknown` | nobody knows yet. `looked_in` says where somebody already looked in vain |
 
-**Is it a commodity?** `suppliers.supply` says `commodity` (several suppliers, and several makers or a substitute on offer),
-`one_maker` (several suppliers of a part that names its maker), `one_supplier` (one found, and `not_found` records say who does not
-sell it: look at its `stock`, that is all there is) or `undecided` (one found and nobody looked further, or no second maker of a `SPEC:` part on file; it stays in `gaps`).
-`found` counts the suppliers found so far. Shops of one `supplier_group` count once.
+**Is it a commodity?** `suppliers.supply` says:
+
+| | Means |
+|---|---|
+| `commodity` | several suppliers, and several makers or a confirmed substitute that somebody has |
+| `one_maker` | several suppliers of a part that names its maker |
+| `one_supplier` | one found lately, and a recent `not_found` names another `supplier` that does not sell it. Look at its `stock`: that is all there is |
+| `undecided` | one found and nobody looked at another lately, or no second maker of a `SPEC:` part on file. It stays in `gaps` |
+
+- `found` counts every supplier found so far, however long ago; `stale` names those nobody has looked at lately. If the verdict needs
+  them, it is stale too.
+- Shops of one `supplier_group` count once. Naming the group in one offer is enough.
+- A substitute with basis `estimate` is listed under `unconfirmed_substitutes` and does not change the verdict.
 
 ## Submitting research
 
@@ -37,7 +46,7 @@ One JSON object per line. Amounts are strings. Anybody may open a file and submi
 {"record":"offer","part":"ACME:P-1","supplier":"Shop A","currency":"AUD","tax_included":false,"price_breaks":[{"min_qty":1,"price":"0.16"},{"min_qty":1000,"price":"0.07"}],"moq":1,"stock":5000,"lead_time":{"min_days":112,"max_days":112,"from":"factory"},"basis":"listing","source":"https://shop-a.example/p-1","on":"2026-01-10","by":"agent-7"}
 {"record":"inventory","part":"ACME:P-1","quantity":"40","basis":"count","source":"shelf 3","on":"2026-01-10","by":"owner"}
 {"record":"substitute","part":"ACME:P-1","substitute":"OTHER:Q-1","basis":"estimate","source":"https://other.example/q-1","note":"same drawing; not tried together","on":"2026-01-10","by":"agent-7"}
-{"record":"not_found","part":"ACME:P-1","field":"stock","looked_in":"Shop B","on":"2026-01-10","by":"agent-7"}
+{"record":"not_found","part":"ACME:P-1","field":"suppliers","supplier":"Shop B","looked_in":"its web shop","on":"2026-01-10","by":"agent-7"}
 {"record":"retract","id":"<id from the evidence>","reason":"read the wrong row","on":"2026-01-11","by":"agent-7"}
 ```
 
@@ -46,7 +55,11 @@ One JSON object per line. Amounts are strings. Anybody may open a file and submi
 - A supplier that gives a price range for one quantity: `{"min_qty":1000,"price":"0.20","price_max":"0.30"}`.
 - `pack_size` is how many units one item sold holds: `4` for a pack of four, `30.48` for a 100 ft spool of a part measured in `m`.
   `min_qty`, `moq` and `stock` are in items; the answers are in units.
-- The newest offer of a supplier for a product takes the place of its older ones. Nothing is deleted.
+- The newest offer of a supplier for a product takes the place of its older ones, whole: a price or stock that it leaves out becomes
+  unknown, so repeat what still holds. Nothing is deleted.
+- `not_found` for `suppliers` says that a shop does not sell it. Name the shop in `supplier`, spelt as in its offers; a search at large,
+  without one, is remembered but proves nothing. If it is newer than an offer of that shop, the offer no longer counts.
+- `maker` of a part that names its maker is that same name, or left out. Another maker's part is a substitute.
 - Prices stay in their currency. A range that mixes prices with and without tax says so.
 
 ## Not in it

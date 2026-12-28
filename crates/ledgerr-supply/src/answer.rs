@@ -7,7 +7,7 @@ use chrono::{Days, NaiveDate};
 use rust_decimal::Decimal;
 use serde::Serialize;
 
-use crate::record::{Basis, Field, LeadTime, Offer, Record};
+use crate::record::{maker_of, Basis, Field, LeadTime, Offer, Record};
 use crate::store::Records;
 use crate::SupplyError;
 
@@ -73,25 +73,29 @@ pub struct PriceRange {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Supply {
-    /// Several suppliers, and several makers or a substitute that is on offer.
+    /// Several suppliers, and several makers or a confirmed substitute that is on offer.
     Commodity,
     /// Several suppliers, all selling the product of the one maker that the part names.
     OneMaker,
-    /// One supplier, and somebody looked elsewhere in vain. Its stock is what there is.
+    /// One supplier, and somebody looked at another one in vain, both lately. Its stock is what there is.
     OneSupplier,
-    /// Not enough research to say: one supplier found and nobody recorded looking elsewhere, or a
-    /// `SPEC:` part without a second maker on file. It may well be a commodity.
+    /// Not enough research to say: one supplier found and nobody recorded looking at another lately, or
+    /// a `SPEC:` part without a second maker on file. It may well be a commodity.
     Undecided,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Suppliers {
-    /// Found so far; there may be more.
+    /// Found so far, however long ago; there may be more.
     pub found: usize,
     pub names: Vec<String>,
+    /// Those of `names` that nobody has looked at lately.
+    pub stale: Vec<String>,
     pub makers: Vec<String>,
-    /// Substitutes that somebody offers.
+    /// Substitutes that somebody offers and has, as far as is known.
     pub substitutes: Vec<String>,
+    /// The same, but nobody has confirmed that they do the job. They do not count for `supply`.
+    pub unconfirmed_substitutes: Vec<String>,
     pub supply: Supply,
 }
 
@@ -173,20 +177,104 @@ impl Held<'_> {
             .ok_or(SupplyError::Overflow)
     }
 
-    fn supplier(&self) -> &str {
-        self.offer
-            .supplier_group
-            .as_deref()
-            .unwrap_or(&self.offer.supplier)
+    fn maker(&self) -> Option<&str> {
+        maker_of(&self.offer.part).or(self.offer.maker.as_deref())
+    }
+}
+
+/// Which company is behind a shop. Said once, for any part, it holds for all of the shop's records.
+struct Groups<'a>(BTreeMap<&'a str, (NaiveDate, &'a str)>);
+
+impl<'a> Groups<'a> {
+    fn new(records: &'a Records, as_of: NaiveDate) -> Self {
+        let mut groups: BTreeMap<&str, (NaiveDate, &str)> = BTreeMap::new();
+        for (_, record) in records.iter().filter(|(_, r)| r.on() <= as_of) {
+            let Record::Offer(offer) = record else {
+                continue;
+            };
+            if let Some(group) = offer.supplier_group.as_deref() {
+                if groups
+                    .get(offer.supplier.as_str())
+                    .is_none_or(|(on, _)| *on <= offer.on)
+                {
+                    groups.insert(&offer.supplier, (offer.on, group));
+                }
+            }
+        }
+        Self(groups)
     }
 
-    fn maker<'b>(&'b self, part: &'b str) -> Option<&'b str> {
-        let of_key = part
-            .split_once(':')
-            .map(|(maker, _)| maker)
-            .filter(|m| *m != "SPEC");
-        self.offer.maker.as_deref().or(of_key)
+    fn of(&self, supplier: &'a str) -> &'a str {
+        self.0.get(supplier).map_or(supplier, |(_, group)| group)
     }
+}
+
+/// Who sells `part`, and do we depend on them? `None` if nobody was found.
+fn suppliers(
+    part: &str,
+    offers: &[Held],
+    groups: &Groups,
+    vain: &[(&str, NaiveDate)],
+    fresh_from: NaiveDate,
+    (substitutes, unconfirmed_substitutes): (Vec<String>, Vec<String>),
+) -> Option<(State, Suppliers)> {
+    let judge = |used: &[&Held]| {
+        let names: BTreeSet<String> = used
+            .iter()
+            .map(|h| groups.of(&h.offer.supplier).into())
+            .collect();
+        let makers: BTreeSet<String> = used
+            .iter()
+            .filter_map(|h| h.maker().map(String::from))
+            .collect();
+        let only_one = || {
+            used.iter().any(|h| h.state == State::Known)
+                && vain
+                    .iter()
+                    .any(|(shop, on)| *on >= fresh_from && !names.contains(groups.of(shop)))
+        };
+        let supply = match names.len() {
+            0 | 1 if only_one() => Supply::OneSupplier,
+            0 | 1 => Supply::Undecided,
+            _ if makers.len() > 1 || !substitutes.is_empty() => Supply::Commodity,
+            _ if maker_of(part).is_none() => Supply::Undecided,
+            _ => Supply::OneMaker,
+        };
+        (names, makers, supply)
+    };
+    // An estimate says what it might cost, not who sells it.
+    let all: Vec<&Held> = offers
+        .iter()
+        .filter(|h| h.state != State::Estimate)
+        .collect();
+    if all.is_empty() {
+        return None;
+    }
+    let fresh: Vec<&Held> = all
+        .iter()
+        .copied()
+        .filter(|h| h.state == State::Known)
+        .collect();
+    let (names, makers, supply) = judge(&all);
+    let (fresh_names, _, fresh_supply) = judge(&fresh);
+    // Old finds still count, but a verdict that needs them is an old verdict.
+    let state = if !fresh.is_empty() && fresh_supply == supply {
+        State::Known
+    } else {
+        State::Stale
+    };
+    Some((
+        state,
+        Suppliers {
+            found: names.len(),
+            stale: names.difference(&fresh_names).cloned().collect(),
+            names: names.into_iter().collect(),
+            makers: makers.into_iter().collect(),
+            substitutes,
+            unconfirmed_substitutes,
+            supply,
+        },
+    ))
 }
 
 fn state_of(basis: Basis, on: NaiveDate, fresh_from: NaiveDate) -> State {
@@ -309,10 +397,12 @@ pub fn answer(
     let fresh_from = as_of
         .checked_sub_days(Days::new(max_age_days.into()))
         .unwrap_or(NaiveDate::MIN);
-    let offers = offers_of(records, part, as_of, fresh_from);
+    let mut offers = offers_of(records, part, as_of, fresh_from);
+    let groups = Groups::new(records, as_of);
 
     let (mut file, mut inventory, mut substitutes) = (None, None, BTreeMap::new());
     let mut looked: BTreeMap<Field, Vec<String>> = BTreeMap::new();
+    let mut vain = Vec::new();
     for (id, record) in records
         .iter()
         .filter(|(_, r)| r.on() <= as_of && r.part() == Some(part))
@@ -328,21 +418,41 @@ pub fn answer(
                     inventory = Some((id, record));
                 }
             }
-            Record::Substitute { substitute, .. } => {
-                substitutes.insert(substitute.as_str(), (id, record));
+            Record::Substitute {
+                substitute, basis, ..
+            } => {
+                let confirmed = *basis != Basis::Estimate;
+                let best = substitutes
+                    .entry(substitute.as_str())
+                    .or_insert((confirmed, id, record));
+                if confirmed || !best.0 {
+                    *best = (confirmed, id, record);
+                }
             }
             Record::NotFound {
                 field,
+                supplier,
                 looked_in,
                 on,
                 ..
-            } => looked
-                .entry(*field)
-                .or_default()
-                .push(format!("{looked_in} ({on})")),
+            } => {
+                looked
+                    .entry(*field)
+                    .or_default()
+                    .push(format!("{looked_in} ({on})"));
+                if let (Field::Suppliers, Some(supplier)) = (field, supplier) {
+                    vain.push((supplier.as_str(), *on));
+                }
+            }
             Record::Offer(_) | Record::Retract { .. } => {}
         }
     }
+    // Whoever has stopped selling it since is no supplier any more.
+    offers.retain(|h| {
+        !vain
+            .iter()
+            .any(|(shop, on)| *shop == h.offer.supplier && *on > h.offer.on)
+    });
     let mut looked_in = |field| looked.remove(&field).unwrap_or_default();
 
     let inventory_answer = match inventory {
@@ -393,44 +503,37 @@ pub fn answer(
             Ok(least.unwrap_or_default())
         },
     )?;
-    let offered: Vec<String> = substitutes
-        .keys()
-        .filter(|s| {
-            offers_of(records, s, as_of, fresh_from)
-                .iter()
-                .any(|h| h.state == State::Known)
-        })
-        .map(|s| s.to_string())
-        .collect();
-    let elsewhere = looked_in(Field::Suppliers);
-    let mut suppliers = best(
-        &offers,
-        elsewhere.clone(),
-        // An estimate says what it might cost, not who sells it.
-        |h| h.state != State::Estimate,
-        |used| {
-            let names: BTreeSet<String> = used.iter().map(|h| h.supplier().into()).collect();
-            let makers: BTreeSet<String> = used
-                .iter()
-                .filter_map(|h| h.maker(part).map(String::from))
-                .collect();
-            let supply = match names.len() {
-                0 | 1 if elsewhere.is_empty() => Supply::Undecided,
-                0 | 1 => Supply::OneSupplier,
-                _ if makers.len() > 1 || !offered.is_empty() => Supply::Commodity,
-                _ if part.starts_with("SPEC:") => Supply::Undecided,
-                _ => Supply::OneMaker,
-            };
-            Ok(Suppliers {
-                found: names.len(),
-                names: names.into_iter().collect(),
-                makers: makers.into_iter().collect(),
-                substitutes: offered,
-                supply,
+    let offered = |want: bool| {
+        substitutes
+            .iter()
+            .filter(|(_, (confirmed, ..))| *confirmed == want)
+            .filter(|(s, _)| {
+                offers_of(records, s, as_of, fresh_from)
+                    .iter()
+                    .any(|h| h.state == State::Known && h.offer.stock != Some(0))
             })
-        },
-    )?;
-    suppliers.looked_in = elsewhere;
+            .map(|(s, _)| s.to_string())
+            .collect()
+    };
+    let (suppliers_state, suppliers_value) = suppliers(
+        part,
+        &offers,
+        &groups,
+        &vain,
+        fresh_from,
+        (offered(true), offered(false)),
+    )
+    .map_or((State::Unknown, None), |(state, s)| (state, Some(s)));
+    let suppliers = Known {
+        state: suppliers_state,
+        value: suppliers_value,
+        records: offers
+            .iter()
+            .filter(|h| h.state != State::Estimate)
+            .map(|h| h.id.to_string())
+            .collect(),
+        looked_in: looked_in(Field::Suppliers),
+    };
     let stock = best(
         &offers,
         looked_in(Field::Stock),
@@ -497,7 +600,7 @@ pub fn answer(
         .chain(
             inventory
                 .into_iter()
-                .chain(substitutes.into_values())
+                .chain(substitutes.into_values().map(|(_, id, r)| (id, r)))
                 .map(|(id, r)| (id, r.clone())),
         )
         .map(|(id, record)| Evidence {

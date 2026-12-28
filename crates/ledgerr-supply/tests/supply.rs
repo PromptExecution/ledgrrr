@@ -162,18 +162,30 @@ fn commodity_or_constrained() {
     ];
     assert_eq!(supply(&two, "A:1").supply, Supply::OneMaker);
 
-    // A substitute counts once somebody sells it.
+    // A substitute counts once somebody has it and says that it fits.
     let mut with = two.to_vec();
     with.push(
-        json!({"record": "substitute", "part": "A:1", "substitute": "B:1", "basis": "estimate",
-        "source": "drawings", "note": "same drawing", "on": "2026-01-10", "by": "t"}),
+        json!({"record": "substitute", "part": "A:1", "substitute": "B:1", "basis": "listing",
+        "source": "the maker's cross-reference", "on": "2026-01-10", "by": "t"}),
     );
     assert_eq!(supply(&with, "A:1").supply, Supply::OneMaker);
-    with.extend([part("B:1"), offer("B:1", "S1", json!({}))]);
+    with.extend([part("B:1"), offer("B:1", "S1", json!({"stock": 0}))]);
+    assert_eq!(supply(&with, "A:1").supply, Supply::OneMaker, "none left");
+    with.push(offer("B:1", "S2", json!({"stock": 5})));
     let s = supply(&with, "A:1");
     assert_eq!(
         (s.supply, s.substitutes),
         (Supply::Commodity, vec!["B:1".to_string()])
+    );
+
+    // Nobody has tried this one.
+    let mut guess = with.clone();
+    guess[3]["basis"] = "estimate".into();
+    guess[3]["note"] = "same drawing".into();
+    let s = supply(&guess, "A:1");
+    assert_eq!(
+        (s.supply, s.substitutes.len(), s.unconfirmed_substitutes),
+        (Supply::OneMaker, 0, vec!["B:1".to_string()])
     );
 
     let makers = supply(
@@ -311,6 +323,14 @@ fn a_wrong_record_stores_nothing_and_names_its_line() {
         (json!({"source": ""}), "source"),
         (json!({"moq": 0}), "moq"),
         (json!({"pack_size": "0"}), "pack_size"),
+        (json!({"pack_size": "1000000001"}), "pack_size"),
+        (
+            json!({"currency": "AUD", "price_breaks": [{"min_qty": 1, "price": "79228162514264337593543950335"}]}),
+            "price",
+        ),
+        (json!({"maker": "A Sales America"}), "the part names"),
+        (json!({"supplier": "S\n1"}), "line break"),
+        (json!({"maker_part": "1\n2"}), "line break"),
         (json!({"on": "2026-01-21"}), "future"),
         (json!({"stok": 7}), "stok"),
         (json!({"part": "A:2"}), "no file is open"),
@@ -380,10 +400,119 @@ fn the_command_submits_reports_and_lists_gaps() {
     assert!(!run(&["submit", "/nonexistent"]).0);
 }
 
+fn vain(supplier: &str, on: &str) -> Value {
+    json!({"record": "not_found", "part": "A:1", "field": "suppliers", "supplier": supplier,
+        "looked_in": supplier, "on": on, "by": "t"})
+}
+
+#[test]
+fn old_finds_still_count_as_suppliers() {
+    let old = json!({"on": "2025-09-24"});
+    let mut records = vec![
+        part("A:1"),
+        offer("A:1", "S1", json!({})),
+        vain("S9", "2026-01-10"),
+    ];
+    records.extend(["S2", "S3", "S4", "S5"].map(|s| offer("A:1", s, old.clone())));
+    let a = Fx::new(&records).ask("A:1");
+    let s = a.suppliers.value.unwrap();
+    assert_eq!((s.found, s.supply), (5, Supply::OneMaker));
+    assert_eq!(s.stale, ["S2", "S3", "S4", "S5"]);
+    assert_eq!(a.suppliers.state, State::Stale, "one of five is fresh");
+
+    // Two fresh ones carry the verdict without the old ones.
+    records.push(offer("A:1", "S2", json!({})));
+    assert_eq!(Fx::new(&records).ask("A:1").suppliers.state, State::Known);
+
+    // The only one found, long ago.
+    let a = Fx::new(&[
+        part("A:1"),
+        offer("A:1", "S1", old),
+        vain("S9", "2026-01-10"),
+    ])
+    .ask("A:1");
+    assert_eq!(a.suppliers.value.unwrap().supply, Supply::Undecided);
+}
+
+#[test]
+fn a_vain_search_counts_only_if_recent_and_elsewhere() {
+    let supply = |more: &[Value]| {
+        let mut records = vec![
+            part("A:1"),
+            offer("A:1", "S1", json!({"supplier_group": "G"})),
+            part("A:2"),
+            offer("A:2", "S3", json!({"supplier_group": "G"})),
+        ];
+        records.extend_from_slice(more);
+        Fx::new(&records).ask("A:1").suppliers.value.unwrap().supply
+    };
+    let mut at_large = vain("S2", "2026-01-10");
+    at_large.as_object_mut().unwrap().remove("supplier");
+    for (search, why) in [
+        (vain("S2", "2021-01-01"), "too old"),
+        (vain("S1", "2026-01-05"), "the supplier itself"),
+        (vain("G", "2026-01-05"), "its company"),
+        (vain("S3", "2026-01-05"), "another shop of its company"),
+        (at_large, "names no shop"),
+    ] {
+        assert_eq!(supply(&[search]), Supply::Undecided, "{why}");
+    }
+    assert_eq!(supply(&[vain("S2", "2026-01-05")]), Supply::OneSupplier);
+}
+
+#[test]
+fn a_shop_that_stopped_selling_is_no_supplier() {
+    let mut records = vec![
+        part("A:1"),
+        offer("A:1", "S1", json!({})),
+        offer("A:1", "S2", json!({"stock": 4})),
+        vain("S2", "2026-01-09"),
+    ];
+    assert_eq!(
+        Fx::new(&records).ask("A:1").suppliers.value.unwrap().found,
+        2
+    );
+    records.push(vain("S2", "2026-01-11"));
+    let a = Fx::new(&records).ask("A:1");
+    assert_eq!(a.suppliers.value.unwrap().supply, Supply::OneSupplier);
+    assert_eq!(a.stock.state, State::Unknown);
+}
+
+#[test]
+fn a_group_named_once_holds_for_the_shop() {
+    let a = Fx::new(&[
+        part("A:1"),
+        offer("A:1", "S1", json!({"supplier_group": "S2"})),
+        offer("A:1", "S2", json!({})),
+        offer("A:1", "S1", json!({"maker_part": "1-reel"})),
+    ])
+    .ask("A:1");
+    assert_eq!(a.suppliers.value.unwrap().names, ["S2"]);
+}
+
+#[test]
+fn the_largest_amounts_can_be_reported() {
+    let max = "1000000000";
+    let fx = Fx::new(&[
+        part("A:1"),
+        offer(
+            "A:1",
+            "S1",
+            json!({"currency": "USD", "pack_size": max, "moq": u64::MAX, "stock": u64::MAX,
+            "price_breaks": [{"min_qty": u64::MAX, "price": max}]}),
+        ),
+        offer(
+            "A:1",
+            "S2",
+            json!({"currency": "USD", "pack_size": "0.000001", "price_breaks": [{"min_qty": 1, "price": max}]}),
+        ),
+    ]);
+    assert_eq!(fx.ask("A:1").price.state, State::Known);
+}
+
 #[test]
 fn one_supplier_is_a_finding_only_after_looking_elsewhere() {
-    let vain = json!({"record": "not_found", "part": "A:1", "field": "suppliers", "looked_in": "S2",
-        "on": "2026-01-10", "by": "t"});
+    let vain = vain("S2", "2026-01-10");
     let mut records = vec![part("A:1"), offer("A:1", "S1", json!({"stock": 114}))];
     assert!(Fx::new(&records)
         .ask("A:1")

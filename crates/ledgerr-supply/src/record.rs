@@ -4,6 +4,11 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+/// Above any real price, pack or shelf count, and low enough that no answer can overflow.
+const MAX_AMOUNT: Decimal = Decimal::from_parts(1_000_000_000, 0, 0, false, 0);
+/// 0.000001
+const MIN_AMOUNT: Decimal = Decimal::from_parts(1, 0, 0, false, 6);
+
 /// Where a number comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,7 +100,8 @@ pub struct Offer {
     /// The company behind it, if several shops share one: they count as one supplier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplier_group: Option<String>,
-    /// Who makes what is offered. For a `SPEC:` part it tells makers apart.
+    /// Who makes what is offered. For a `SPEC:` part it tells makers apart; otherwise it is the maker in
+    /// the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maker: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,7 +169,7 @@ pub enum Record {
         on: NaiveDate,
         by: String,
     },
-    /// Another part that should do the same job.
+    /// Another part that should do the same job. With basis `estimate` nobody has confirmed that it does.
     Substitute {
         part: String,
         substitute: String,
@@ -179,6 +185,10 @@ pub enum Record {
     NotFound {
         part: String,
         field: Field,
+        /// Whose shop it was, spelt as in its offers. Only then can it show that somebody else does not
+        /// sell the part.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supplier: Option<String>,
         looked_in: String,
         on: NaiveDate,
         by: String,
@@ -198,7 +208,33 @@ fn filled(name: &str, value: &str) -> Result<(), String> {
             "`{name}` is empty or has spaces around it: {value:?}"
         ));
     }
+    // It would break the table.
+    if value.chars().any(char::is_control) {
+        return Err(format!(
+            "`{name}` has a line break or control character in it: {value:?}"
+        ));
+    }
     Ok(())
+}
+
+fn filled_if_given(name: &str, value: Option<&str>) -> Result<(), String> {
+    value.map_or(Ok(()), |v| filled(name, v))
+}
+
+fn amount(name: &str, value: Decimal) -> Result<(), String> {
+    if value < MIN_AMOUNT || value > MAX_AMOUNT {
+        return Err(format!(
+            "`{name}` must be above 0, from {MIN_AMOUNT} to {MAX_AMOUNT}; leave it out when unknown"
+        ));
+    }
+    Ok(())
+}
+
+/// The maker that a key names; none for a `SPEC:` part.
+pub(crate) fn maker_of(key: &str) -> Option<&str> {
+    key.split_once(':')
+        .map(|(maker, _)| maker)
+        .filter(|m| *m != "SPEC")
 }
 
 fn part_key(key: &str) -> Result<(), String> {
@@ -224,6 +260,17 @@ impl Offer {
     fn check(&self) -> Result<(), String> {
         part_key(&self.part)?;
         filled("supplier", &self.supplier)?;
+        filled_if_given("supplier_group", self.supplier_group.as_deref())?;
+        filled_if_given("maker", self.maker.as_deref())?;
+        filled_if_given("maker_part", self.maker_part.as_deref())?;
+        if let (Some(of_key), Some(maker)) = (maker_of(&self.part), self.maker.as_deref()) {
+            if of_key != maker {
+                return Err(format!(
+                    "`maker` is {maker:?} but the part names {of_key:?}: leave it out if that is the same \
+                     company, else submit it as a substitute"
+                ));
+            }
+        }
         grounded(self.basis, &self.source, self.note.as_deref())?;
         if self.basis == Basis::Count {
             return Err("an offer is a `listing`, a `quote` or an `estimate`".into());
@@ -234,9 +281,7 @@ impl Offer {
             None if self.price_breaks.is_empty() => {}
             None => return Err("prices need a `currency`".into()),
         }
-        if self.pack_size.is_some_and(|p| p <= Decimal::ZERO) {
-            return Err("`pack_size` must be above 0".into());
-        }
+        self.pack_size.map_or(Ok(()), |p| amount("pack_size", p))?;
         if self.moq == Some(0) {
             return Err("`moq` must be above 0; leave it out when unknown".into());
         }
@@ -245,9 +290,8 @@ impl Offer {
             if b.min_qty <= last {
                 return Err("`price_breaks` must start above 0 and rise in `min_qty`".into());
             }
-            if b.price <= Decimal::ZERO {
-                return Err("a price must be above 0; leave it out when unknown".into());
-            }
+            amount("price", b.price)?;
+            b.price_max.map_or(Ok(()), |p| amount("price_max", p))?;
             if b.price_max.is_some_and(|max| max < b.price) {
                 return Err("`price_max` is below `price`".into());
             }
@@ -328,6 +372,9 @@ impl Record {
                 if quantity.is_sign_negative() {
                     return Err("`quantity` is negative".into());
                 }
+                if *quantity > MAX_AMOUNT {
+                    return Err(format!("`quantity` is above {MAX_AMOUNT}"));
+                }
                 if !matches!(basis, Basis::Count | Basis::Estimate) {
                     return Err("inventory is a `count` or an `estimate`".into());
                 }
@@ -349,9 +396,13 @@ impl Record {
                 grounded(*basis, source, note.as_deref())
             }
             Record::NotFound {
-                part, looked_in, ..
+                part,
+                supplier,
+                looked_in,
+                ..
             } => {
                 part_key(part)?;
+                filled_if_given("supplier", supplier.as_deref())?;
                 filled("looked_in", looked_in)
             }
             Record::Retract { id, reason, .. } => {
