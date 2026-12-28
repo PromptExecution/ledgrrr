@@ -4,7 +4,9 @@ use std::process::ExitCode;
 use chrono::{NaiveDate, Utc};
 use clap::{Parser, Subcommand};
 use ledgerr_supply::answer::{parts, LeadAt, PriceRange, StockAt, Supply, Tax};
-use ledgerr_supply::inventory::{unmatched, Inventory};
+#[cfg(feature = "inventory")]
+use ledgerr_supply::inventory::unmatched;
+use ledgerr_supply::inventory::Inventory;
 use ledgerr_supply::record::{LeadFrom, Place};
 use ledgerr_supply::{answer, supply_dir, Answer, Known, State, SupplyStore};
 
@@ -218,6 +220,7 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Gaps { ask: a } => {
+            #[cfg(feature = "inventory")]
             if a.parts.is_empty() {
                 let as_of = a.as_of.unwrap_or_else(|| Utc::now().date_naive());
                 for (system, item) in unmatched(&store.records()?, as_of) {
@@ -228,9 +231,12 @@ fn run(cli: Cli) -> Result<()> {
                 for field in &a.unknown {
                     println!("{}\t{}", a.part, field.as_str());
                 }
-                let Some(i) = &a.inventory.value else {
+                #[cfg(feature = "inventory")]
+                let Some(i) = &a.inventory.value
+                else {
                     continue;
                 };
+                #[cfg(feature = "inventory")]
                 for (open, what) in [
                     (i.places.iter().any(|p| p.place.site.is_none()), "place"),
                     (i.last_verified.is_none(), "never_verified"),

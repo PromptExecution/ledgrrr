@@ -39,6 +39,10 @@ ledgrrr-supply gaps                     # what still has to be found out: part, 
 
 ## Inventory: how many, where, last verified
 
+> TODO: this part is behind the cargo feature `inventory` and **off by default**; we come back to it later. Without it a part has one
+> number for everywhere, or `unknown`, and records with a `place` or `method`, `reading` and `alias` are refused.
+> Try it with `cargo test -p ledgerr-supply --features inventory`.
+
 The answer adds up all places and names each one, who told us, how it was counted and when somebody last counted there.
 
 - **Place:** `{"site":"Acme Sydney","zone":"B","bin":"B-07","held_by":"Acme 3PL"}`. Only `site` is needed; `held_by` is the supplier or

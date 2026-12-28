@@ -109,6 +109,7 @@ pub struct Place {
 
 impl Place {
     /// Site, zone, bin, as far as given, in lower case: `Main` and `main` are one shelf. A place lies in another if its path starts with the other's.
+    #[cfg(feature = "inventory")]
     pub(crate) fn path(&self) -> Vec<String> {
         [&self.site, &self.zone, &self.bin]
             .into_iter()
@@ -464,7 +465,23 @@ impl Record {
         }
     }
 
+    /// TODO(inventory): these are kept out until we come back to them.
+    #[cfg(not(feature = "inventory"))]
+    fn needs_inventory_feature(&self) -> bool {
+        match self {
+            Record::Inventory { place, method, .. } => place.is_some() || method.is_some(),
+            Record::Reading { .. } | Record::Alias { .. } => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn check(&self, today: NaiveDate) -> Result<(), String> {
+        #[cfg(not(feature = "inventory"))]
+        if self.needs_inventory_feature() {
+            return Err(
+                "places, readings and aliases need the feature `inventory`, which is off".into(),
+            );
+        }
         filled("by", self.by())?;
         if self.on() > today {
             return Err(format!("dated {}, which is in the future", self.on()));

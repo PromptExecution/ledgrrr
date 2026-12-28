@@ -2,8 +2,13 @@
 //!
 //! People count by site, zone or bin, and other systems report the same shelves under their own names. This
 //! brings them together without counting anything twice, and says where they disagree.
+//!
+//! TODO(inventory): behind the feature `inventory`, off until we come back to it. Without it, a part has one
+//! number for everywhere, as somebody counted or estimated it, or none: `unknown`.
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "inventory")]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -65,6 +70,7 @@ pub struct Inventory {
     pub replaced_counts: Vec<InventoryAt>,
 }
 
+#[cfg(feature = "inventory")]
 impl InventoryAt {
     fn contradicts(&self, other: &Self) -> bool {
         let fits = |low: &Self, high: &Self| low.at_least && high.quantity >= low.quantity;
@@ -80,8 +86,10 @@ impl InventoryAt {
     }
 }
 
+#[cfg(feature = "inventory")]
 type ByPlace = BTreeMap<Vec<String>, BTreeMap<Told, InventoryAt>>;
 
+#[cfg(feature = "inventory")]
 /// The newest word of each source on each place.
 fn statements(records: &Records, part: &str, as_of: NaiveDate) -> Result<ByPlace, SupplyError> {
     let mut units: BTreeMap<(&str, &str), (NaiveDate, Decimal)> = BTreeMap::new();
@@ -186,12 +194,14 @@ fn statements(records: &Records, part: &str, as_of: NaiveDate) -> Result<ByPlace
     Ok(all)
 }
 
+#[cfg(feature = "inventory")]
 fn add(a: Decimal, b: Decimal) -> Result<Decimal, SupplyError> {
     a.checked_add(b)
         .map(|d| d.normalize())
         .ok_or(SupplyError::Overflow)
 }
 
+#[cfg(feature = "inventory")]
 /// What we own, and the ids of every record that has a say in it.
 pub(crate) fn inventory(
     records: &Records,
@@ -295,6 +305,7 @@ pub(crate) fn inventory(
     Ok((Some(known), ids))
 }
 
+#[cfg(feature = "inventory")]
 /// Items that another system has and nobody has matched to a part: (system, item).
 pub fn unmatched(records: &Records, as_of: NaiveDate) -> BTreeSet<(String, String)> {
     let (mut read, mut matched) = (BTreeSet::new(), BTreeSet::new());
@@ -310,4 +321,76 @@ pub fn unmatched(records: &Records, as_of: NaiveDate) -> BTreeSet<(String, Strin
         }
     }
     read.difference(&matched).cloned().collect()
+}
+
+/// TODO(inventory): stub. The newest number that says nothing about where, or unknown.
+#[cfg(not(feature = "inventory"))]
+pub(crate) fn inventory(
+    records: &Records,
+    part: &str,
+    as_of: NaiveDate,
+    fresh_from: NaiveDate,
+) -> Result<(Option<Known<Inventory>>, BTreeSet<String>), SupplyError> {
+    let mut newest: Option<(&str, InventoryAt, Basis)> = None;
+    for (id, record) in records.iter().filter(|(_, r)| r.on() <= as_of) {
+        match record {
+            Record::Inventory {
+                part: p,
+                quantity,
+                at_least,
+                place: None,
+                basis,
+                on,
+                ..
+            } if p == part => {
+                if newest.as_ref().is_none_or(|(_, old, _)| old.on <= *on) {
+                    let counted = *basis == Basis::Count;
+                    let at = InventoryAt {
+                        place: Place::default(),
+                        quantity: *quantity,
+                        at_least: *at_least,
+                        told_by: if counted { Told::Count } else { Told::Estimate },
+                        method: None,
+                        on: *on,
+                        last_verified: counted.then_some(*on),
+                        ids: vec![id.into()],
+                    };
+                    newest = Some((id, at, *basis));
+                }
+            }
+            // Stored with the feature on. Half an answer would be a wrong one.
+            Record::Inventory { part: p, .. } | Record::Alias { part: p, .. } if p == part => {
+                let known = Known {
+                    state: State::Unknown,
+                    value: None,
+                    records: Vec::new(),
+                    looked_in: vec![
+                        "our own records: they name places or other systems, which needs the feature \
+                         `inventory`"
+                            .into(),
+                    ],
+                };
+                return Ok((Some(known), BTreeSet::new()));
+            }
+            _ => {}
+        }
+    }
+    let Some((id, at, basis)) = newest else {
+        return Ok((None, BTreeSet::new()));
+    };
+    let known = Known {
+        state: state_of(basis, at.on, fresh_from),
+        value: Some(Inventory {
+            quantity: at.quantity,
+            at_least: at.at_least,
+            last_verified: at.last_verified,
+            places: vec![at],
+            differences: Vec::new(),
+            partly_recounted: Vec::new(),
+            replaced_counts: Vec::new(),
+        }),
+        records: vec![id.into()],
+        looked_in: Vec::new(),
+    };
+    Ok((Some(known), BTreeSet::from([id.into()])))
 }
