@@ -1,0 +1,24 @@
+[package]
+name = "ledgerr-supply"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What we know about buying a part, from whom we know it, and what we do not know."
+
+[dependencies]
+blake3 = { workspace = true }
+chrono = { workspace = true }
+clap = { version = "4", features = ["derive", "env"] }
+rust_decimal = { workspace = true, features = ["serde-with-str"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+shellexpand = "3.1.0"
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+
+[[bin]]
+name = "ledgrrr-supply"
+path = "src/main.rs"
+
+[lints]
+workspace = true
