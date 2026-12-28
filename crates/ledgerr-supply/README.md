@@ -37,6 +37,30 @@ ledgrrr-supply gaps                     # what still has to be found out: part, 
 - Shops of one `supplier_group` count once. Naming the group in one offer is enough.
 - A substitute with basis `estimate` is listed under `unconfirmed_substitutes` and does not change the verdict.
 
+## Inventory: how many, where, last verified
+
+The answer adds up all places and names each one, who told us, how it was counted and when somebody last counted there.
+
+- **Place:** `{"site":"Main","zone":"B","bin":"B-07","held_by":"Acme 3PL"}`. Only `site` is needed; `held_by` is the supplier or
+  warehouse company that keeps it for us. Count a whole site, a zone or a bin, whichever suits.
+- **Nothing is counted twice.** A count of a zone replaces older ones of its bins. If a bin was counted after its zone, only the bin
+  counts, the total says `at_least`, and `partly_recounted` names the zone: count the rest, or retract the old count.
+- **Last verified** is the day by which every place had been counted. A number from another system is not a count: it verifies nothing
+  unless that system says when it was last counted (`verified_on`).
+- **Other systems** (a warehouse, an ERP) hand in `reading` records under their own item names. An `alias` says which part that is and
+  how many units one item holds. Without one, `gaps` lists the item as `which_part`. One item can be matched to one part only.
+- **If sources differ** on a place, the newest number is used, a count before a system of the same day, and `differences` shows both with
+  their dates. Goods may have moved in between. To settle it, count, correct the other system and read it again.
+- There is no connection to a particular system yet. One that is added has to write `reading` records.
+
+```json
+{"record":"inventory","part":"ACME:P-1","quantity":"40","place":{"site":"Main","zone":"B"},"method":"packs","basis":"count","source":"stocktake","on":"2026-01-10","by":"owner"}
+{"record":"alias","part":"ACME:P-1","system":"Acme 3PL","item":"SKU-9","units_per_item":"100","source":"label on the bag","on":"2026-01-10","by":"owner"}
+{"record":"reading","system":"Acme 3PL","item":"SKU-9","quantity":"3","place":{"site":"Sydney","held_by":"Acme 3PL"},"verified_on":"2026-01-05","source":"stock export","on":"2026-01-11","by":"agent-7"}
+```
+
+`method` is `each`, `packs` or `weight`.
+
 ## Submitting research
 
 One JSON object per line. Amounts are strings. Anybody may open a file and submit; `by` says who. Leave out what you do not know.

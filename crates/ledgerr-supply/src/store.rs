@@ -82,6 +82,25 @@ impl Records {
                 self.retracted.insert(target.clone());
             }
             other => {
+                if let Record::Alias {
+                    part, system, item, ..
+                } = other
+                {
+                    let taken = self.iter().find_map(|(id, r)| match r {
+                        Record::Alias {
+                            part: p,
+                            system: s,
+                            item: i,
+                            ..
+                        } if s == system && i == item && p != part => Some((id, p)),
+                        _ => None,
+                    });
+                    if let Some((id, p)) = taken {
+                        return Err(format!(
+                            "{item:?} of {system} is matched to {p:?} already; retract {id} first"
+                        ));
+                    }
+                }
                 // Catches a misspelt key, which would otherwise start a file of its own.
                 if let Some(part) = other.part().filter(|p| !self.parts.contains(*p)) {
                     return Err(format!(

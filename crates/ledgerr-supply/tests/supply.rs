@@ -4,6 +4,7 @@ use std::process::Command;
 
 use chrono::NaiveDate;
 use ledgerr_supply::answer::{Supply, Tax};
+use ledgerr_supply::inventory::{unmatched, Inventory, Told};
 use ledgerr_supply::{answer, Answer, Field, State, SupplyStore};
 use serde_json::{json, Value};
 
@@ -542,4 +543,196 @@ fn a_supplier_may_give_a_range() {
         ("0.2".into(), "0.3".into())
     );
     assert!(fx.refused(&[range("0.10")]).contains("price_max"));
+}
+
+fn count(quantity: &str, on: &str, place: Value) -> Value {
+    json!({"record": "inventory", "part": "A:1", "quantity": quantity, "basis": "count", "place": place,
+        "source": "shelf", "on": on, "by": "t"})
+}
+
+fn reading(item: &str, quantity: &str, on: &str, place: Value) -> Value {
+    json!({"record": "reading", "system": "3PL", "item": item, "quantity": quantity, "place": place,
+        "source": "export", "on": on, "by": "t"})
+}
+
+fn alias(key: &str, item: &str, units: &str) -> Value {
+    json!({"record": "alias", "part": key, "system": "3PL", "item": item, "units_per_item": units,
+        "source": "label", "on": "2026-01-02", "by": "t"})
+}
+
+fn owned(records: &[Value]) -> Inventory {
+    let mut all = vec![part("A:1")];
+    all.extend_from_slice(records);
+    Fx::new(&all).ask("A:1").inventory.value.unwrap()
+}
+
+#[test]
+fn inventory_adds_up_places_without_counting_twice() {
+    let bin = |b: &str| json!({"site": "Main", "zone": "B", "bin": b});
+    let zone = |z: &str| json!({"site": "Main", "zone": z});
+    let total = |records: &[Value]| {
+        let i = owned(records);
+        (i.quantity.to_string(), i.at_least, i.places.len())
+    };
+    let two = [
+        count("5", "2026-01-03", bin("1")),
+        count("7", "2026-01-05", bin("2")),
+    ];
+    assert_eq!(total(&two), ("12".into(), false, 2));
+    assert_eq!(
+        owned(&two).last_verified,
+        Some(day("2026-01-03")),
+        "all of it was last verified when the oldest count was made"
+    );
+
+    // The zone was counted as a whole after its bins; another zone is apart.
+    let mut whole = two.to_vec();
+    whole.extend([
+        count("10", "2026-01-06", zone("B")),
+        count("1", "2026-01-01", zone("C")),
+    ]);
+    assert_eq!(total(&whole), ("11".into(), false, 2));
+
+    // One of its bins was counted later: the rest of the zone is open.
+    whole.push(count("4", "2026-01-08", bin("1")));
+    let i = owned(&whole);
+    assert_eq!((i.quantity.to_string(), i.at_least), ("5".into(), true));
+    assert_eq!(i.partly_recounted[0].quantity.to_string(), "10");
+
+    // The same shelf in another spelling, and an estimate beside a count.
+    let mut guess = count("99", "2026-01-15", zone("b"));
+    guess["basis"] = "estimate".into();
+    guess["note"] = "by eye".into();
+    assert_eq!(total(&[two[0].clone(), guess]), ("5".into(), false, 1));
+    assert_eq!(
+        total(&[
+            count("8", "2026-01-01", zone("B")),
+            count("9", "2026-01-02", zone("b"))
+        ]),
+        ("9".into(), false, 1)
+    );
+}
+
+#[test]
+fn another_system_is_matched_compared_and_never_a_count() {
+    let there = json!({"site": "Sydney", "held_by": "3PL"});
+    let read = |q: &str, on: &str| reading("SKU-9", q, on, there.clone());
+    let fx = Fx::new(&[part("A:1"), part("A:2"), read("3", "2026-01-10")]);
+    let unmatched = |fx: &Fx| unmatched(&fx.store().records().unwrap(), day(TODAY)).len();
+    assert_eq!(
+        (fx.ask("A:1").inventory.state, unmatched(&fx)),
+        (State::Unknown, 1)
+    );
+
+    fx.store()
+        .submit(&lines(&[alias("A:1", "SKU-9", "100")]), day(TODAY))
+        .unwrap();
+    let i = fx.ask("A:1").inventory.value.unwrap();
+    assert_eq!(
+        (i.quantity.to_string(), i.last_verified),
+        ("300".into(), None)
+    );
+    assert_eq!(
+        (i.places[0].told_by.clone(), unmatched(&fx)),
+        (Told::System("3PL".into()), 0)
+    );
+    assert!(fx
+        .refused(&[alias("A:2", "SKU-9", "1")])
+        .contains("matched to \"A:1\" already"));
+
+    // A second item of the same part adds to it; a count of the same day wins and shows the difference.
+    fx.store()
+        .submit(
+            &lines(&[
+                alias("A:1", "SKU-10", "1"),
+                reading("SKU-10", "20", "2026-01-10", there.clone()),
+                count("310", "2026-01-10", there.clone()),
+            ]),
+            day(TODAY),
+        )
+        .unwrap();
+    let i = fx.ask("A:1").inventory.value.unwrap();
+    assert_eq!((i.quantity.to_string(), i.places.len()), ("310".into(), 1));
+    assert_eq!(i.differences[0].other.quantity.to_string(), "320");
+
+    // A later reading is used, but the last count is still the last count.
+    fx.store()
+        .submit(
+            &lines(&[
+                read("2", "2026-01-12"),
+                reading("SKU-10", "0", "2026-01-12", there.clone()),
+            ]),
+            day(TODAY),
+        )
+        .unwrap();
+    let i = fx.ask("A:1").inventory.value.unwrap();
+    assert_eq!(
+        (i.quantity.to_string(), i.last_verified),
+        ("200".into(), Some(day("2026-01-10")))
+    );
+}
+
+#[test]
+fn a_wrong_place_or_reading_is_refused() {
+    let fx = Fx::new(&[part("A:1")]);
+    let mut late = reading("S", "1", "2026-01-10", json!({"site": "Main"}));
+    late["verified_on"] = "2026-01-11".into();
+    let mut guess = count("1", "2026-01-10", json!({"site": "Main"}));
+    guess["basis"] = "estimate".into();
+    guess["note"] = "by eye".into();
+    guess["method"] = "weight".into();
+    for (record, why) in [
+        (count("1", "2026-01-10", json!({"zone": "B"})), "site"),
+        (
+            count("1", "2026-01-10", json!({"site": "Main", "bin": "1"})),
+            "needs its `zone`",
+        ),
+        (
+            reading("S", "-1", "2026-01-10", json!({"site": "Main"})),
+            "negative",
+        ),
+        (late, "verified_on"),
+        (guess, "method"),
+        (alias("A:9", "S", "1"), "no file is open"),
+    ] {
+        let e = fx.refused(&[record]);
+        assert!(e.contains(why), "{why}: {e}");
+    }
+}
+
+#[test]
+fn the_command_shows_places_and_what_is_open() {
+    let fx = Fx::new(&[
+        part("A:1"),
+        count("5", "2026-01-03", json!({"site": "Main", "zone": "B"})),
+        reading(
+            "S1",
+            "1",
+            "2026-01-10",
+            json!({"site": "Sydney", "held_by": "3PL"}),
+        ),
+        reading("S2", "1", "2026-01-10", json!({"site": "Sydney"})),
+        alias("A:1", "S1", "1"),
+    ]);
+    let run = |command: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ledgrrr-supply"))
+            .args([
+                "--dir",
+                fx.0.path().to_str().unwrap(),
+                command,
+                "--as-of",
+                TODAY,
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let table = run("report");
+    assert!(
+        table.contains("| A:1 | 6 each: Main/B 5; Sydney at 3PL 1, not verified | "),
+        "{table}"
+    );
+    let gaps = run("gaps");
+    assert!(gaps.starts_with("S2 in 3PL\twhich_part\n"), "{gaps}");
+    assert!(gaps.ends_with("A:1\tinventory_never_verified\n"), "{gaps}");
 }

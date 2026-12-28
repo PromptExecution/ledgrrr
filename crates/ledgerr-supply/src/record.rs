@@ -90,6 +90,57 @@ pub struct LeadTime {
     pub from: LeadFrom,
 }
 
+/// Where it lies. Counts of a whole site or zone, and of single bins, can be mixed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    /// A building or warehouse, under one name everywhere. Only an answer leaves it out, when nobody said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    /// Needs `zone`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bin: Option<String>,
+    /// The supplier or warehouse company that keeps it for us, if it is not us.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+}
+
+impl Place {
+    /// Site, zone, bin, as far as given, in lower case: `Main` and `main` are one shelf. A place lies in another if its path starts with the other's.
+    pub(crate) fn path(&self) -> Vec<String> {
+        [&self.site, &self.zone, &self.bin]
+            .into_iter()
+            .flatten()
+            .map(|name| name.to_lowercase())
+            .collect()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        filled("site", self.site.as_deref().unwrap_or_default())?;
+        filled_if_given("zone", self.zone.as_deref())?;
+        filled_if_given("bin", self.bin.as_deref())?;
+        filled_if_given("held_by", self.held_by.as_deref())?;
+        if self.bin.is_some() && self.zone.is_none() {
+            return Err("a `bin` needs its `zone`".into());
+        }
+        Ok(())
+    }
+}
+
+/// How somebody counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Counting {
+    /// One by one.
+    Each,
+    /// Full packs, times what is printed on them.
+    Packs,
+    /// By weight, divided by the weight of one.
+    Weight,
+}
+
 /// One supplier's terms for one part on one day. A later one from the same supplier takes its place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 // A misspelt optional field would otherwise read as "unknown".
@@ -154,7 +205,7 @@ pub enum Record {
         by: String,
     },
     Offer(Offer),
-    /// How many we own.
+    /// How many we own, in one place or, without `place`, wherever they are.
     Inventory {
         part: String,
         #[serde(with = "rust_decimal::serde::str")]
@@ -162,10 +213,48 @@ pub enum Record {
         /// There may be more than `quantity`.
         #[serde(default)]
         at_least: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<Place>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<Counting>,
         basis: Basis,
         source: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        on: NaiveDate,
+        by: String,
+    },
+    /// How many of ours another system says there are, under its own name for the item. An `alias` says
+    /// which part that is. Report 0 when none are left: what is left out keeps its last number.
+    Reading {
+        system: String,
+        item: String,
+        #[serde(with = "rust_decimal::serde::str")]
+        quantity: Decimal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<Place>,
+        /// When somebody last counted, if the system knows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verified_on: Option<NaiveDate>,
+        source: String,
+        /// The day the system was read.
+        on: NaiveDate,
+        by: String,
+    },
+    /// What another system calls a part.
+    Alias {
+        part: String,
+        system: String,
+        item: String,
+        /// Units of the part in one of its items: 100 if it counts bags of 100. Default 1.
+        #[serde(
+            default,
+            with = "rust_decimal::serde::str_option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        units_per_item: Option<Decimal>,
+        /// How we know that they are the same.
+        source: String,
         on: NaiveDate,
         by: String,
     },
@@ -228,6 +317,16 @@ fn amount(name: &str, value: Decimal) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn owned(quantity: Decimal, place: Option<&Place>) -> Result<(), String> {
+    if quantity.is_sign_negative() {
+        return Err("`quantity` is negative".into());
+    }
+    if quantity > MAX_AMOUNT {
+        return Err(format!("`quantity` is above {MAX_AMOUNT}"));
+    }
+    place.map_or(Ok(()), Place::check)
 }
 
 /// The maker that a key names; none for a `SPEC:` part.
@@ -309,15 +408,16 @@ impl Offer {
 }
 
 impl Record {
-    /// The part it is about; none for a retraction.
+    /// The part it is about; none for a retraction or a reading.
     pub fn part(&self) -> Option<&str> {
         match self {
             Record::Part { part, .. }
             | Record::Inventory { part, .. }
+            | Record::Alias { part, .. }
             | Record::Substitute { part, .. }
             | Record::NotFound { part, .. } => Some(part),
             Record::Offer(o) => Some(&o.part),
-            Record::Retract { .. } => None,
+            Record::Reading { .. } | Record::Retract { .. } => None,
         }
     }
 
@@ -325,6 +425,8 @@ impl Record {
         match self {
             Record::Part { on, .. }
             | Record::Inventory { on, .. }
+            | Record::Reading { on, .. }
+            | Record::Alias { on, .. }
             | Record::Substitute { on, .. }
             | Record::NotFound { on, .. }
             | Record::Retract { on, .. } => *on,
@@ -336,6 +438,8 @@ impl Record {
         match self {
             Record::Part { by, .. }
             | Record::Inventory { by, .. }
+            | Record::Reading { by, .. }
+            | Record::Alias { by, .. }
             | Record::Substitute { by, .. }
             | Record::NotFound { by, .. }
             | Record::Retract { by, .. } => by,
@@ -363,22 +467,54 @@ impl Record {
             Record::Inventory {
                 part,
                 quantity,
+                place,
+                method,
                 basis,
                 source,
                 note,
                 ..
             } => {
                 part_key(part)?;
-                if quantity.is_sign_negative() {
-                    return Err("`quantity` is negative".into());
-                }
-                if *quantity > MAX_AMOUNT {
-                    return Err(format!("`quantity` is above {MAX_AMOUNT}"));
-                }
+                owned(*quantity, place.as_ref())?;
                 if !matches!(basis, Basis::Count | Basis::Estimate) {
                     return Err("inventory is a `count` or an `estimate`".into());
                 }
+                if method.is_some() && *basis != Basis::Count {
+                    return Err("only a `count` has a `method`".into());
+                }
                 grounded(*basis, source, note.as_deref())
+            }
+            Record::Reading {
+                system,
+                item,
+                quantity,
+                place,
+                verified_on,
+                source,
+                on,
+                ..
+            } => {
+                filled("system", system)?;
+                filled("item", item)?;
+                filled("source", source)?;
+                if verified_on.is_some_and(|v| v > *on) {
+                    return Err("`verified_on` is after `on`".into());
+                }
+                owned(*quantity, place.as_ref())
+            }
+            Record::Alias {
+                part,
+                system,
+                item,
+                units_per_item,
+                source,
+                ..
+            } => {
+                part_key(part)?;
+                filled("system", system)?;
+                filled("item", item)?;
+                filled("source", source)?;
+                units_per_item.map_or(Ok(()), |u| amount("units_per_item", u))
             }
             Record::Substitute {
                 part,

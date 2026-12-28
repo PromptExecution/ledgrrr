@@ -1,0 +1,290 @@
+//! How many we own, where, and when somebody last counted them.
+//!
+//! People count by site, zone or bin, and other systems report the same shelves under their own names. This
+//! brings them together without counting anything twice, and says where they disagree.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
+use serde::Serialize;
+
+use crate::answer::{state_of, Known, State};
+use crate::record::{Basis, Counting, Place, Record};
+use crate::store::Records;
+use crate::SupplyError;
+
+/// Where a number comes from, best first when two are from the same day.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Told {
+    /// Somebody stood at the shelf.
+    Count,
+    /// Another system, by name.
+    System(String),
+    Estimate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InventoryAt {
+    /// Empty if nobody said where.
+    pub place: Place,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub quantity: Decimal,
+    pub at_least: bool,
+    pub told_by: Told,
+    pub method: Option<Counting>,
+    pub on: NaiveDate,
+    /// The last time that somebody counted here, as far as is known.
+    pub last_verified: Option<NaiveDate>,
+    #[serde(skip)]
+    ids: Vec<String>,
+}
+
+/// Two sources give different numbers for one place. Goods may have moved between the two dates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Difference {
+    pub used: InventoryAt,
+    pub other: InventoryAt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Inventory {
+    #[serde(with = "rust_decimal::serde::str")]
+    pub quantity: Decimal,
+    pub at_least: bool,
+    /// The day by which every place had been counted; none if one never was.
+    pub last_verified: Option<NaiveDate>,
+    /// They add up to `quantity`.
+    pub places: Vec<InventoryAt>,
+    pub differences: Vec<Difference>,
+    /// Counts of a whole zone or site that are older than a count of a part of it. They are left out, so
+    /// there may be more than `quantity`. Count the rest, or retract them.
+    pub partly_recounted: Vec<InventoryAt>,
+}
+
+impl InventoryAt {
+    fn contradicts(&self, other: &Self) -> bool {
+        let fits = |low: &Self, high: &Self| low.at_least && high.quantity >= low.quantity;
+        self.quantity != other.quantity && !fits(self, other) && !fits(other, self)
+    }
+
+    fn state(&self, fresh_from: NaiveDate) -> State {
+        let basis = match self.told_by {
+            Told::Estimate => Basis::Estimate,
+            Told::Count | Told::System(_) => Basis::Count,
+        };
+        state_of(basis, self.on, fresh_from)
+    }
+}
+
+type ByPlace = BTreeMap<Vec<String>, BTreeMap<Told, InventoryAt>>;
+
+/// The newest word of each source on each place.
+fn statements(records: &Records, part: &str, as_of: NaiveDate) -> Result<ByPlace, SupplyError> {
+    let mut units: BTreeMap<(&str, &str), (NaiveDate, Decimal)> = BTreeMap::new();
+    for (_, record) in records.iter().filter(|(_, r)| r.on() <= as_of) {
+        if let Record::Alias {
+            part: p,
+            system,
+            item,
+            units_per_item,
+            on,
+            ..
+        } = record
+        {
+            let key = (system.as_str(), item.as_str());
+            if p == part && units.get(&key).is_none_or(|(old, _)| old <= on) {
+                units.insert(key, (*on, units_per_item.unwrap_or(Decimal::ONE)));
+            }
+        }
+    }
+
+    let mut all = ByPlace::new();
+    let mut readings: BTreeMap<_, InventoryAt> = BTreeMap::new();
+    for (id, record) in records.iter().filter(|(_, r)| r.on() <= as_of) {
+        match record {
+            Record::Inventory {
+                part: p,
+                quantity,
+                at_least,
+                place,
+                method,
+                basis,
+                on,
+                ..
+            } if p == part => {
+                let counted = *basis == Basis::Count;
+                let told_by = if counted { Told::Count } else { Told::Estimate };
+                let new = InventoryAt {
+                    place: place.clone().unwrap_or_default(),
+                    quantity: *quantity,
+                    at_least: *at_least,
+                    told_by: told_by.clone(),
+                    method: *method,
+                    on: *on,
+                    last_verified: counted.then_some(*on),
+                    ids: vec![id.into()],
+                };
+                let here = all.entry(new.place.path()).or_default();
+                if here.get(&told_by).is_none_or(|old| old.on <= new.on) {
+                    here.insert(told_by, new);
+                }
+            }
+            Record::Reading {
+                system,
+                item,
+                quantity,
+                place,
+                verified_on,
+                on,
+                ..
+            } => {
+                let Some((_, units)) = units.get(&(system.as_str(), item.as_str())) else {
+                    continue;
+                };
+                let place = place.clone().unwrap_or_default();
+                let key = (place.path(), system, item);
+                if readings.get(&key).is_none_or(|old| old.on <= *on) {
+                    let new = InventoryAt {
+                        place,
+                        quantity: quantity.checked_mul(*units).ok_or(SupplyError::Overflow)?,
+                        at_least: false,
+                        told_by: Told::System(system.clone()),
+                        method: None,
+                        on: *on,
+                        last_verified: *verified_on,
+                        ids: vec![id.into()],
+                    };
+                    readings.insert(key, new);
+                }
+            }
+            _ => {}
+        }
+    }
+    // One system may keep a part under several item names: together they are what it has there.
+    for ((path, _, _), new) in readings {
+        let here = all.entry(path).or_default();
+        if let Some(sum) = here.get_mut(&new.told_by) {
+            sum.quantity = add(sum.quantity, new.quantity)?;
+            sum.on = sum.on.min(new.on);
+            sum.last_verified = sum.last_verified.min(new.last_verified);
+            sum.ids.extend(new.ids);
+        } else {
+            here.insert(new.told_by.clone(), new);
+        }
+    }
+    Ok(all)
+}
+
+fn add(a: Decimal, b: Decimal) -> Result<Decimal, SupplyError> {
+    a.checked_add(b)
+        .map(|d| d.normalize())
+        .ok_or(SupplyError::Overflow)
+}
+
+/// What we own, and the ids of every record that has a say in it.
+pub(crate) fn inventory(
+    records: &Records,
+    part: &str,
+    as_of: NaiveDate,
+    fresh_from: NaiveDate,
+) -> Result<(Option<Known<Inventory>>, BTreeSet<String>), SupplyError> {
+    let all = statements(records, part, as_of)?;
+    let ids = all
+        .values()
+        .flat_map(BTreeMap::values)
+        .flat_map(|s| s.ids.clone())
+        .collect();
+
+    let mut chosen: BTreeMap<&[String], InventoryAt> = BTreeMap::new();
+    let mut differences = Vec::new();
+    for (path, told) in &all {
+        let facts = || told.values().filter(|s| s.told_by != Told::Estimate);
+        // The first of equals is the best source.
+        let newest = facts().rev().max_by_key(|s| s.on);
+        let Some(used) = newest.or_else(|| told.get(&Told::Estimate)) else {
+            continue;
+        };
+        let mut used = used.clone();
+        used.last_verified = facts().filter_map(|s| s.last_verified).max();
+        for other in facts().filter(|s| s.told_by != used.told_by && s.contradicts(&used)) {
+            differences.push(Difference {
+                used: used.clone(),
+                other: other.clone(),
+            });
+        }
+        chosen.insert(path, used);
+    }
+
+    // A zone holds its bins: use either its own count or theirs.
+    let (mut places, mut partly_recounted) = (Vec::new(), Vec::new());
+    let estimated = |s: &InventoryAt| s.told_by == Told::Estimate;
+    for (path, here) in &chosen {
+        let related = |wider: bool| {
+            chosen.iter().filter(move |(p, _)| {
+                p.len() != path.len()
+                    && if wider {
+                        path.starts_with(p)
+                    } else {
+                        p.starts_with(path)
+                    }
+            })
+        };
+        let covered =
+            related(true).any(|(_, w)| !estimated(w) && (estimated(here) || w.on >= here.on));
+        let outdated =
+            related(false).any(|(_, n)| !estimated(n) && (estimated(here) || n.on > here.on));
+        let guessed_twice = estimated(here) && related(true).any(|(_, w)| estimated(w));
+        if covered || guessed_twice {
+            continue;
+        }
+        if !outdated {
+            places.push(here.clone());
+        } else if !estimated(here) {
+            partly_recounted.push(here.clone());
+        }
+    }
+    differences.retain(|d| places.contains(&d.used));
+
+    let Some(state) = places.iter().map(|p| p.state(fresh_from)).max() else {
+        return Ok((None, ids));
+    };
+    let mut quantity = Decimal::ZERO;
+    for p in &places {
+        quantity = add(quantity, p.quantity)?;
+    }
+    let value = Inventory {
+        quantity,
+        at_least: !partly_recounted.is_empty() || places.iter().any(|p| p.at_least),
+        // None is less than any date.
+        last_verified: places.iter().map(|p| p.last_verified).min().flatten(),
+        differences,
+        partly_recounted,
+        places,
+    };
+    let known = Known {
+        state,
+        records: value.places.iter().flat_map(|p| p.ids.clone()).collect(),
+        value: Some(value),
+        looked_in: Vec::new(),
+    };
+    Ok((Some(known), ids))
+}
+
+/// Items that another system has and nobody has matched to a part: (system, item).
+pub fn unmatched(records: &Records, as_of: NaiveDate) -> BTreeSet<(String, String)> {
+    let (mut read, mut matched) = (BTreeSet::new(), BTreeSet::new());
+    for (_, record) in records.iter().filter(|(_, r)| r.on() <= as_of) {
+        match record {
+            Record::Reading { system, item, .. } => {
+                read.insert((system.clone(), item.clone()));
+            }
+            Record::Alias { system, item, .. } => {
+                matched.insert((system.clone(), item.clone()));
+            }
+            _ => {}
+        }
+    }
+    read.difference(&matched).cloned().collect()
+}
