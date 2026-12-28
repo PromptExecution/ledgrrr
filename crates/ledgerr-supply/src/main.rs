@@ -148,6 +148,9 @@ fn owned(i: &Inventory, unit: &str) -> String {
     if !i.differences.is_empty() {
         text += ", sources differ";
     }
+    if !i.replaced_counts.is_empty() {
+        text += ", not what was counted";
+    }
     text
 }
 
@@ -233,6 +236,7 @@ fn run(cli: Cli) -> Result<()> {
                     (i.last_verified.is_none(), "never_verified"),
                     (!i.differences.is_empty(), "sources_differ"),
                     (!i.partly_recounted.is_empty(), "partly_recounted"),
+                    (!i.replaced_counts.is_empty(), "count_replaced"),
                 ] {
                     if open {
                         println!("{}\tinventory_{what}", a.part);

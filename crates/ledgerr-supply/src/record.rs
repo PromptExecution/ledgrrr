@@ -94,7 +94,7 @@ pub struct LeadTime {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Place {
-    /// A building or warehouse, under one name everywhere. Only an answer leaves it out, when nobody said.
+    /// A building or warehouse, under one name everywhere and with one holder. Only an answer leaves it out, when nobody said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,6 +115,15 @@ impl Place {
             .flatten()
             .map(|name| name.to_lowercase())
             .collect()
+    }
+
+    pub(crate) fn same_site(&self, other: &Self) -> bool {
+        let site = |p: &Self| p.site.as_ref().map(|s| s.to_lowercase());
+        site(self) == site(other)
+    }
+
+    pub(crate) fn holder(&self) -> &str {
+        self.held_by.as_deref().unwrap_or("us")
     }
 
     fn check(&self) -> Result<(), String> {
@@ -225,7 +234,8 @@ pub enum Record {
         by: String,
     },
     /// How many of ours another system says there are, under its own name for the item. An `alias` says
-    /// which part that is. Report 0 when none are left: what is left out keeps its last number.
+    /// which part that is. Hand in all places and items of a part on the same day: a later day replaces
+    /// everything that this system said about the part before.
     Reading {
         system: String,
         item: String,
@@ -408,6 +418,13 @@ impl Offer {
 }
 
 impl Record {
+    pub(crate) fn place(&self) -> Option<&Place> {
+        match self {
+            Record::Inventory { place, .. } | Record::Reading { place, .. } => place.as_ref(),
+            _ => None,
+        }
+    }
+
     /// The part it is about; none for a retraction or a reading.
     pub fn part(&self) -> Option<&str> {
         match self {

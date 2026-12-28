@@ -603,7 +603,7 @@ fn inventory_adds_up_places_without_counting_twice() {
     let mut guess = count("99", "2026-01-15", zone("b"));
     guess["basis"] = "estimate".into();
     guess["note"] = "by eye".into();
-    assert_eq!(total(&[two[0].clone(), guess]), ("5".into(), false, 1));
+    assert_eq!(total(&[two[0].clone(), guess]), ("5".into(), true, 1));
     assert_eq!(
         total(&[
             count("8", "2026-01-01", zone("B")),
@@ -655,7 +655,7 @@ fn another_system_is_matched_compared_and_never_a_count() {
     assert_eq!((i.quantity.to_string(), i.places.len()), ("310".into(), 1));
     assert_eq!(i.differences[0].other.quantity.to_string(), "320");
 
-    // A later reading is used, but the last count is still the last count.
+    // A later reading is used, but nobody has counted that number.
     fx.store()
         .submit(
             &lines(&[
@@ -668,7 +668,7 @@ fn another_system_is_matched_compared_and_never_a_count() {
     let i = fx.ask("A:1").inventory.value.unwrap();
     assert_eq!(
         (i.quantity.to_string(), i.last_verified),
-        ("200".into(), Some(day("2026-01-10")))
+        ("200".into(), None)
     );
 }
 
@@ -711,7 +711,12 @@ fn the_command_shows_places_and_what_is_open() {
             "2026-01-10",
             json!({"site": "Sydney", "held_by": "3PL"}),
         ),
-        reading("S2", "1", "2026-01-10", json!({"site": "Sydney"})),
+        reading(
+            "S2",
+            "1",
+            "2026-01-10",
+            json!({"site": "sydney", "held_by": "3PL"}),
+        ),
         alias("A:1", "S1", "1"),
     ]);
     let run = |command: &str| {
@@ -735,4 +740,90 @@ fn the_command_shows_places_and_what_is_open() {
     let gaps = run("gaps");
     assert!(gaps.starts_with("S2 in 3PL\twhich_part\n"), "{gaps}");
     assert!(gaps.ends_with("A:1\tinventory_never_verified\n"), "{gaps}");
+}
+
+#[test]
+fn goods_that_moved_in_a_system_count_once() {
+    let bin = |b: &str| json!({"site": "W", "zone": "A", "bin": b});
+    let aliases = [alias("A:1", "I", "1"), alias("A:1", "J", "1")];
+    for moved in [
+        reading("I", "10", "2026-01-10", bin("2")),
+        reading("J", "10", "2026-01-10", bin("1")),
+    ] {
+        let mut records = aliases.to_vec();
+        records.extend([reading("I", "10", "2026-01-03", bin("1")), moved]);
+        assert_eq!(owned(&records).quantity.to_string(), "10");
+    }
+}
+
+#[test]
+fn a_number_nobody_counted_is_not_verified() {
+    let site = json!({"site": "W"});
+    let bin = json!({"site": "W", "zone": "A", "bin": "1"});
+    let read = |q: &str| {
+        [
+            alias("A:1", "I", "1"),
+            reading("I", q, "2026-01-11", site.clone()),
+        ]
+    };
+    let with = |c: Value, q: &str| {
+        let mut records = read(q).to_vec();
+        records.push(c);
+        owned(&records)
+    };
+    let i = with(count("40", "2026-01-10", site.clone()), "400");
+    assert_eq!((i.last_verified, i.differences.len()), (None, 1));
+    let i = with(count("40", "2026-01-10", site.clone()), "40");
+    assert_eq!(i.last_verified, Some(day("2026-01-10")), "borne out");
+
+    let i = with(count("40", "2026-01-10", bin), "400");
+    assert_eq!(
+        (i.quantity.to_string(), i.last_verified),
+        ("400".into(), None)
+    );
+    assert_eq!(i.replaced_counts[0].quantity.to_string(), "40");
+}
+
+#[test]
+fn our_shelf_and_theirs_are_two_sites() {
+    let fx = Fx::new(&[
+        part("A:1"),
+        count("5", "2026-01-10", json!({"site": "Sydney"})),
+    ]);
+    let theirs = |site: &str| {
+        reading(
+            "I",
+            "300",
+            "2026-01-10",
+            json!({"site": site, "held_by": "3PL"}),
+        )
+    };
+    assert!(fx.refused(&[theirs("sydney")]).contains("held by us"));
+    fx.store()
+        .submit(
+            &lines(&[alias("A:1", "I", "1"), theirs("3PL Sydney")]),
+            day(TODAY),
+        )
+        .unwrap();
+    assert_eq!(
+        fx.ask("A:1").inventory.value.unwrap().quantity.to_string(),
+        "305"
+    );
+}
+
+#[test]
+fn a_count_within_an_estimated_zone_is_a_minimum() {
+    let mut guess = count("500", "2026-01-10", json!({"site": "W", "zone": "A"}));
+    guess["basis"] = "estimate".into();
+    guess["note"] = "by eye".into();
+    let i = owned(&[
+        guess,
+        count(
+            "3",
+            "2026-01-05",
+            json!({"site": "W", "zone": "A", "bin": "1"}),
+        ),
+    ]);
+    assert_eq!((i.quantity.to_string(), i.at_least), ("3".into(), true));
+    assert_eq!(i.partly_recounted.len(), 1);
 }

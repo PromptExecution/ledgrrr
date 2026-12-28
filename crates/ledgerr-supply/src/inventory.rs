@@ -35,7 +35,7 @@ pub struct InventoryAt {
     pub told_by: Told,
     pub method: Option<Counting>,
     pub on: NaiveDate,
-    /// The last time that somebody counted here, as far as is known.
+    /// The last count that bears out `quantity`, as far as is known.
     pub last_verified: Option<NaiveDate>,
     #[serde(skip)]
     ids: Vec<String>,
@@ -53,14 +53,16 @@ pub struct Inventory {
     #[serde(with = "rust_decimal::serde::str")]
     pub quantity: Decimal,
     pub at_least: bool,
-    /// The day by which every place had been counted; none if one never was.
+    /// The day by which every place had been counted; none if for one of them no count bears out its number.
     pub last_verified: Option<NaiveDate>,
     /// They add up to `quantity`.
     pub places: Vec<InventoryAt>,
     pub differences: Vec<Difference>,
-    /// Counts of a whole zone or site that are older than a count of a part of it. They are left out, so
-    /// there may be more than `quantity`. Count the rest, or retract them.
+    /// Numbers for a whole zone or site that something newer or better is known about a part of. They are
+    /// left out, so there may be more than `quantity`. Count the rest, or retract them.
     pub partly_recounted: Vec<InventoryAt>,
+    /// Counts of a zone or bin that are left out for a system's newer number for all of the zone or site.
+    pub replaced_counts: Vec<InventoryAt>,
 }
 
 impl InventoryAt {
@@ -162,12 +164,19 @@ fn statements(records: &Records, part: &str, as_of: NaiveDate) -> Result<ByPlace
             _ => {}
         }
     }
-    // One system may keep a part under several item names: together they are what it has there.
+    // A system's last reading of a part is all that it has: goods that moved, or got another item name,
+    // must not count at both ends.
+    let mut last: BTreeMap<&str, NaiveDate> = BTreeMap::new();
+    for ((_, system, _), r) in &readings {
+        let day = last.entry(system.as_str()).or_insert(r.on);
+        *day = r.on.max(*day);
+    }
+    readings.retain(|(_, system, _), r| last.get(system.as_str()) == Some(&r.on));
+    // It may keep a part under several item names: together they are what it has there.
     for ((path, _, _), new) in readings {
         let here = all.entry(path).or_default();
         if let Some(sum) = here.get_mut(&new.told_by) {
             sum.quantity = add(sum.quantity, new.quantity)?;
-            sum.on = sum.on.min(new.on);
             sum.last_verified = sum.last_verified.min(new.last_verified);
             sum.ids.extend(new.ids);
         } else {
@@ -207,7 +216,10 @@ pub(crate) fn inventory(
             continue;
         };
         let mut used = used.clone();
-        used.last_verified = facts().filter_map(|s| s.last_verified).max();
+        used.last_verified = facts()
+            .filter(|s| !s.contradicts(&used))
+            .filter_map(|s| s.last_verified)
+            .max();
         for other in facts().filter(|s| s.told_by != used.told_by && s.contradicts(&used)) {
             differences.push(Difference {
                 used: used.clone(),
@@ -218,7 +230,8 @@ pub(crate) fn inventory(
     }
 
     // A zone holds its bins: use either its own count or theirs.
-    let (mut places, mut partly_recounted) = (Vec::new(), Vec::new());
+    let (mut places, mut partly_recounted, mut replaced_counts) =
+        (Vec::new(), Vec::new(), Vec::new());
     let estimated = |s: &InventoryAt| s.told_by == Told::Estimate;
     for (path, here) in &chosen {
         let related = |wider: bool| {
@@ -237,11 +250,19 @@ pub(crate) fn inventory(
             related(false).any(|(_, n)| !estimated(n) && (estimated(here) || n.on > here.on));
         let guessed_twice = estimated(here) && related(true).any(|(_, w)| estimated(w));
         if covered || guessed_twice {
+            let by_system = related(true).any(|(_, w)| matches!(w.told_by, Told::System(_)));
+            if by_system {
+                replaced_counts.extend(
+                    all.get(*path)
+                        .and_then(|told| told.get(&Told::Count))
+                        .cloned(),
+                );
+            }
             continue;
         }
         if !outdated {
             places.push(here.clone());
-        } else if !estimated(here) {
+        } else {
             partly_recounted.push(here.clone());
         }
     }
@@ -261,6 +282,7 @@ pub(crate) fn inventory(
         last_verified: places.iter().map(|p| p.last_verified).min().flatten(),
         differences,
         partly_recounted,
+        replaced_counts,
         places,
     };
     let known = Known {
