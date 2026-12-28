@@ -5413,6 +5413,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ledgerr-supply"
+version = "1.10.0"
+dependencies = [
+ "blake3",
+ "chrono",
+ "clap",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "shellexpand",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ledgerr-xero"
 version = "1.10.0"
 dependencies = [
