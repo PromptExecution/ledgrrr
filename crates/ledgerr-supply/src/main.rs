@@ -4,7 +4,10 @@ use std::process::ExitCode;
 use chrono::{NaiveDate, Utc};
 use clap::{Parser, Subcommand};
 use ledgerr_supply::answer::{parts, LeadAt, PriceRange, StockAt, Supply, Tax};
-use ledgerr_supply::record::LeadFrom;
+#[cfg(feature = "inventory")]
+use ledgerr_supply::inventory::unmatched;
+use ledgerr_supply::inventory::Inventory;
+use ledgerr_supply::record::{LeadFrom, Place};
 use ledgerr_supply::{answer, supply_dir, Answer, Known, State, SupplyStore};
 
 /// Do we have it, what does it cost, who sells it, and how sure are we?
@@ -124,16 +127,41 @@ fn lead(all: &[LeadAt]) -> String {
     all.iter().map(show).collect::<Vec<_>>().join("; ")
 }
 
+fn place(p: &Place) -> String {
+    let path = [&p.site, &p.zone, &p.bin];
+    let path: Vec<&str> = path.into_iter().filter_map(|x| x.as_deref()).collect();
+    let by = p.held_by.as_deref();
+    path.join("/") + &by.map_or_else(String::new, |by| format!(" at {by}"))
+}
+
+fn owned(i: &Inventory, unit: &str) -> String {
+    let least = if i.at_least { "at least " } else { "" };
+    let places = i.places.iter().filter(|p| p.place.site.is_some());
+    let places: Vec<String> = places
+        .map(|p| format!("{} {}", place(&p.place), p.quantity))
+        .collect();
+    let mut text = format!("{least}{} {unit}", i.quantity);
+    if !places.is_empty() {
+        text += &format!(": {}", places.join("; "));
+    }
+    text += &i
+        .last_verified
+        .map_or(", not verified".into(), |on| format!(", verified {on}"));
+    if !i.differences.is_empty() {
+        text += ", sources differ";
+    }
+    if !i.replaced_counts.is_empty() {
+        text += ", not what was counted";
+    }
+    text
+}
+
 fn row(a: &Answer) -> String {
     let unit = a.unit.as_deref().unwrap_or_default();
     format!(
         "| {} | {} | {} | {} | {} | {} | {} |",
         a.part.replace('|', "/"),
-        cell(&a.inventory, |q| format!(
-            "{}{} {unit}",
-            if q.at_least { "at least " } else { "" },
-            q.quantity
-        )),
+        cell(&a.inventory, |i| owned(i, unit)),
         cell(&a.price, |p| price(p)),
         cell(&a.moq, |m| format!("{m} {unit}")),
         cell(&a.suppliers, |s| {
@@ -192,9 +220,33 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Gaps { ask: a } => {
+            #[cfg(feature = "inventory")]
+            if a.parts.is_empty() {
+                let as_of = a.as_of.unwrap_or_else(|| Utc::now().date_naive());
+                for (system, item) in unmatched(&store.records()?, as_of) {
+                    println!("{item} in {system}\twhich_part");
+                }
+            }
             for a in ask(&store, a)? {
                 for field in &a.unknown {
                     println!("{}\t{}", a.part, field.as_str());
+                }
+                #[cfg(feature = "inventory")]
+                let Some(i) = &a.inventory.value
+                else {
+                    continue;
+                };
+                #[cfg(feature = "inventory")]
+                for (open, what) in [
+                    (i.places.iter().any(|p| p.place.site.is_none()), "place"),
+                    (i.last_verified.is_none(), "never_verified"),
+                    (!i.differences.is_empty(), "sources_differ"),
+                    (!i.partly_recounted.is_empty(), "partly_recounted"),
+                    (!i.replaced_counts.is_empty(), "count_replaced"),
+                ] {
+                    if open {
+                        println!("{}\tinventory_{what}", a.part);
+                    }
                 }
             }
         }
