@@ -1,0 +1,52 @@
+name: Case gate image
+
+# Builds the case gate for the two kinds of machine it runs on: x86 and Rocky's arm64. Pull requests only build it.
+on:
+  pull_request:
+    paths: &paths
+      - crates/ledgerr-cases/**
+      - Cargo.lock
+      - .github/workflows/cases-image.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/promptexecution/ledgrrr-cases:${{ github.sha }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f crates/ledgerr-cases/Containerfile --label org.opencontainers.image.source=https://github.com/${{ github.repository }} --label org.opencontainers.image.revision=${{ github.sha }} -t "$IMAGE" .
+      - name: The image starts
+        run: docker run --rm "$IMAGE" --help
+      - if: github.event_name == 'push'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE"
+
+  # One name for both. Rocky pins its digest, which this prints
+  together:
+    if: github.event_name == 'push'
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image="ghcr.io/promptexecution/ledgrrr-cases:${{ github.sha }}"
+          docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
+          docker buildx imagetools inspect "$image" | tee -a "$GITHUB_STEP_SUMMARY"
