@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod answer;
+pub mod inventory;
 pub mod record;
 pub mod store;
 
@@ -30,7 +31,7 @@ pub enum SupplyError {
     },
     #[error("nothing to submit: no records")]
     Empty,
-    #[error("a price overflows")]
+    #[error("an amount overflows")]
     Overflow,
     #[error("{path}: {source}")]
     Io {
