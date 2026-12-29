@@ -22,3 +22,8 @@ path = "src/main.rs"
 
 [lints]
 workspace = true
+
+[features]
+default = []
+# TODO: inventory by place and from other systems. Off until we come back to it.
+inventory = []

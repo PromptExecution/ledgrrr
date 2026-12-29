@@ -7,6 +7,7 @@ use chrono::{Days, NaiveDate};
 use rust_decimal::Decimal;
 use serde::Serialize;
 
+use crate::inventory::{inventory, Inventory};
 use crate::record::{maker_of, Basis, Field, LeadTime, Offer, Record};
 use crate::store::Records;
 use crate::SupplyError;
@@ -34,13 +35,6 @@ pub struct Known<T> {
     /// Where somebody looked without finding out. For `suppliers`, places that do not sell it; the other
     /// answers name them only while the state is `unknown`.
     pub looked_in: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Quantity {
-    #[serde(with = "rust_decimal::serde::str")]
-    pub quantity: Decimal,
-    pub at_least: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -133,7 +127,7 @@ pub struct Answer {
     pub unit: Option<String>,
     pub note: Option<String>,
     /// We own it.
-    pub inventory: Known<Quantity>,
+    pub inventory: Known<Inventory>,
     /// One range per currency; nothing is converted.
     pub price: Known<Vec<PriceRange>>,
     /// The smallest one of any supplier, in units of the part.
@@ -277,7 +271,7 @@ fn suppliers(
     ))
 }
 
-fn state_of(basis: Basis, on: NaiveDate, fresh_from: NaiveDate) -> State {
+pub(crate) fn state_of(basis: Basis, on: NaiveDate, fresh_from: NaiveDate) -> State {
     match basis {
         Basis::Estimate => State::Estimate,
         _ if on < fresh_from => State::Stale,
@@ -400,7 +394,7 @@ pub fn answer(
     let mut offers = offers_of(records, part, as_of, fresh_from);
     let groups = Groups::new(records, as_of);
 
-    let (mut file, mut inventory, mut substitutes) = (None, None, BTreeMap::new());
+    let (mut file, mut substitutes) = (None, BTreeMap::new());
     let mut looked: BTreeMap<Field, Vec<String>> = BTreeMap::new();
     let mut vain = Vec::new();
     for (id, record) in records
@@ -411,11 +405,6 @@ pub fn answer(
             Record::Part { on, .. } => {
                 if file.is_none_or(|(_, old): (_, &Record)| old.on() <= *on) {
                     file = Some((id, record));
-                }
-            }
-            Record::Inventory { on, .. } => {
-                if inventory.is_none_or(|(_, old): (_, &Record)| old.on() <= *on) {
-                    inventory = Some((id, record));
                 }
             }
             Record::Substitute {
@@ -444,7 +433,11 @@ pub fn answer(
                     vain.push((supplier.as_str(), *on));
                 }
             }
-            Record::Offer(_) | Record::Retract { .. } => {}
+            Record::Offer(_)
+            | Record::Inventory { .. }
+            | Record::Reading { .. }
+            | Record::Alias { .. }
+            | Record::Retract { .. } => {}
         }
     }
     // Whoever has stopped selling it since is no supplier any more.
@@ -455,32 +448,13 @@ pub fn answer(
     });
     let mut looked_in = |field| looked.remove(&field).unwrap_or_default();
 
-    let inventory_answer = match inventory {
-        Some((
-            id,
-            Record::Inventory {
-                quantity,
-                at_least,
-                basis,
-                on,
-                ..
-            },
-        )) => Known {
-            state: state_of(*basis, *on, fresh_from),
-            value: Some(Quantity {
-                quantity: *quantity,
-                at_least: *at_least,
-            }),
-            records: vec![id.to_string()],
-            looked_in: Vec::new(),
-        },
-        _ => Known {
-            state: State::Unknown,
-            value: None,
-            records: Vec::new(),
-            looked_in: looked_in(Field::Inventory),
-        },
-    };
+    let (owned, inventory_ids) = inventory(records, part, as_of, fresh_from)?;
+    let inventory_answer = owned.unwrap_or_else(|| Known {
+        state: State::Unknown,
+        value: None,
+        records: Vec::new(),
+        looked_in: looked_in(Field::Inventory),
+    });
 
     let price = best(
         &offers,
@@ -598,8 +572,9 @@ pub fn answer(
         .iter()
         .map(|h| (h.id, Record::Offer(h.offer.clone())))
         .chain(
-            inventory
-                .into_iter()
+            records
+                .iter()
+                .filter(|(id, _)| inventory_ids.contains(*id))
                 .chain(substitutes.into_values().map(|(_, id, r)| (id, r)))
                 .map(|(id, r)| (id, r.clone())),
         )
