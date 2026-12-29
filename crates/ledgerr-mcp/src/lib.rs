@@ -712,7 +712,11 @@ impl TurboLedgerService {
                     .ok()
                     .and_then(|p| p.parse().ok())
                     .unwrap_or(8080),
-                scopes: Vec::new(),
+                // WHY: an empty list used to mean the deprecated default set;
+                // XERO_SCOPES (spaces or commas) now selects scopes, empty or
+                // unset means the default six.
+                // scopes: Vec::new(),
+                scopes: ledgerr_xero::parse_scopes(std::env::var("XERO_SCOPES").ok().as_deref()),
             };
             XeroService::new(config, token_path)
         };

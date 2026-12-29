@@ -78,7 +78,9 @@ impl XeroService {
             .exchange_code(code, state)
             .map_err(|e| ToolError::Internal(e.to_string()))?;
 
-        info!(tenant_id = %tenant.tenant_id, "Xero authenticated");
+        // WHY: the tenant id must not appear in log lines.
+        // info!(tenant_id = %tenant.tenant_id, "Xero authenticated");
+        info!("Xero authenticated");
         Ok(json!({
             "authenticated": true,
             "tenant_id": tenant.tenant_id,
