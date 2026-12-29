@@ -47,7 +47,14 @@ printf %s "$token" | sha256sum    # for token_hash
 ledgrrr-cases --config cases.toml --store cases.db
 ```
 
-There is no TLS. Listen on loopback, or on a private network that encrypts. The store holds people's words: back it up like private data.
+There is no TLS. Listen on loopback, or on a private network that encrypts.
+
+- **Health:** `GET /healthz` needs no token. It answers 503 once a ticket has waited 15 minutes for the ticket system.
+- **Backup:** `ledgrrr-cases --store cases.db --back-up copy.db` makes a checked copy while the service runs. It holds people's words, also
+  those purged since, so delete old copies.
+- **Restore:** put the copy in the store's place. Requests made after the copy are unknown, so callers hand them in again.
+- **New token for a caller:** change `token_hash` and restart. Its requests stay, because they belong to the name.
+- **Image:** `podman build -f crates/ledgerr-cases/Containerfile -t ledgrrr-cases .` from the repository root.
 
 ## OpenTodo
 

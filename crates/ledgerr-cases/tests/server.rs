@@ -120,6 +120,26 @@ async fn without_a_ticket_system_it_waits_without_a_number() {
 }
 
 #[tokio::test]
+async fn health_says_when_a_ticket_waits_too_long() {
+    let s = Server::start().await;
+    let at = s.url.replace("/mcp", "/healthz");
+    let health = || async { reqwest::get(&at).await.unwrap() };
+    assert_eq!(health().await.status(), StatusCode::OK);
+    let ticket = json!({"request_id": "r1", "kind": "bug", "title": "t", "body": "b"});
+    s.call("windyux-token", "case_submit", ticket).await;
+    let now = health().await;
+    assert_eq!(now.status(), StatusCode::OK);
+    assert_eq!(now.json::<Value>().await.unwrap()["waiting"], 1);
+    let db = rusqlite::Connection::open(s._dir.path().join("cases.db")).unwrap();
+    db.execute(
+        "UPDATE request SET received_at = '2020-01-01T00:00:00Z'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(health().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
 async fn an_unknown_token_gets_nothing() {
     let s = Server::start().await;
     for token in ["", "nobody"] {

@@ -379,6 +379,27 @@ fn what_people_wrote_cannot_leave_its_block() {
     );
 }
 
+#[test]
+fn a_backup_taken_while_it_runs_can_be_restored() {
+    let b = Bench::new();
+    let number = b.submit(ticket("r1"));
+    let copy = b.dir.path().join("copy.db");
+    ledgerr_cases::back_up(&b.dir.path().join("cases.db"), &copy).unwrap();
+    assert!(ledgerr_cases::back_up(&b.dir.path().join("cases.db"), &copy).is_err());
+    let restored = Gate::open(
+        &copy,
+        Box::new(b.fake.clone()),
+        "owner@example.com",
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        restored.submit("windyux", ticket("r1"), noon()).unwrap(),
+        number
+    );
+    assert_eq!(b.fake.live().len(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn only_the_owner_can_read_the_store() {
