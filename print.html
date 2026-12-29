@@ -41,7 +41,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-6ad01a68.js";
+            window.path_to_searchindex_js = "searchindex-ff162c41.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-da05551f.js"></script>
@@ -1919,6 +1919,35 @@ fn reconciliation_candidates() -&gt; operator_review
 <li>reconciliation gates compare extracted totals, local postings, and remote accounting facts</li>
 <li>link decisions should be audit-visible and reversible where practical</li>
 </ul>
+<h2 id="command-line-tool-ledgerr-xero"><a class="header" href="#command-line-tool-ledgerr-xero">Command Line Tool (<code>ledgerr-xero</code>)</a></h2>
+<p>A small read-only CLI for the operator. Endpoints are always the production
+Xero addresses and cannot be changed by environment or option, so the client
+secret is never sent anywhere else.</p>
+<p><strong><code>ledgerr-xero login</code></strong> prints a sign-in address; open it in a browser,
+approve, then paste the full callback address the browser returns to. The
+redirect address is <code>http://localhost:8080/xero/callback</code> (the port comes
+from <code>XERO_REDIRECT_PORT</code>, default 8080). On success the tool reports the
+day the sign-in lapses: a sign-in that is never used lapses 60 days after
+it was created.</p>
+<p><strong><code>ledgerr-xero charges --since YYYY-MM-DD [--contact TEXT]</code></strong> walks month
+by month from <code>--since</code> to today (UTC) and lists each charge with date,
+kind (bank transaction or bill), amount and currency, and reconciled
+yes / no / unknown / not paid. <code>--contact</code> matches the contact name,
+reference or a line description, ignoring case; it defaults to <code>Xero</code>, and
+<code>--contact ""</code> shows every charge whatever the supplier. A month without
+charges prints <code>YYYY-MM not found</code>. “Not found” is not proof that nothing
+was charged: a bank line nobody has coded yet is not visible to this API,
+and the tool always closes with that caveat.</p>
+<p><strong>Settings</strong> come from the environment; a missing value is reported as
+missing, never filled in: <code>XERO_CLIENT_ID</code> and <code>XERO_CLIENT_SECRET</code>
+(required, your Xero app), <code>XERO_TOKEN_FILE</code> (required, where the sign-in
+tokens are saved), <code>XERO_SCOPES</code> (optional, space- or comma-separated),
+<code>XERO_REDIRECT_PORT</code> (optional, default 8080). The six default scopes are
+<code>accounting.contacts.read</code>, <code>accounting.settings.read</code>,
+<code>accounting.invoices.read</code>, <code>accounting.payments.read</code>,
+<code>accounting.banktransactions.read</code> and <code>offline_access</code> (the refresh
+token). <code>accounting.transactions.read</code> is deprecated and new Xero apps
+cannot be granted it, so it is not in the set.</p>
 <h2 id="related-chapters-6"><a class="header" href="#related-chapters-6">Related Chapters</a></h2>
 <ul>
 <li><a href="#mcp-surface">MCP Surface</a></li>
