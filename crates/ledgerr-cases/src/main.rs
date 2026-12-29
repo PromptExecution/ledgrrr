@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use clap::Parser;
-use ledgerr_cases::{app, Backend, BackendConfig, Config, Error, Gate, NoBackend, Result};
+use ledgerr_cases::{
+    app, Backend, BackendConfig, BackendError, Config, Error, Gate, NoBackend, OpenTodo, Result,
+};
 
 /// Takes tickets from agents over MCP at /mcp, and issues a case number once the ticket system has the ticket
 #[derive(Parser)]
@@ -42,6 +44,22 @@ fn run(cli: Cli) -> Result<()> {
             );
             Box::new(NoBackend)
         }
+        BackendConfig::Opentodo {
+            base_url,
+            project,
+            token_file,
+        } => {
+            let token = std::fs::read_to_string(token_file)
+                .map_err(|e| Error::Config(format!("{}: {e}", token_file.display())))?;
+            let opentodo = OpenTodo::new(base_url, project, &token)?;
+            match opentodo.check(&config.recipient) {
+                Ok(()) => {}
+                // It may be starting up. Tickets wait here until it answers.
+                Err(BackendError::Unknown(why)) => tracing::warn!(why, "OpenTodo is not ready"),
+                Err(e) => return Err(Error::Config(format!("OpenTodo: {e}"))),
+            }
+            Box::new(opentodo)
+        }
     };
     let gate = Arc::new(Gate::open(
         &cli.store,
@@ -50,10 +68,12 @@ fn run(cli: Cli) -> Result<()> {
         config.limits,
     )?);
     let router = app(gate.clone(), &config.callers, &config.allowed_hosts);
+    // The backend's HTTP client must not be dropped inside the runtime, so `gate` outlives it.
+    let ticking = gate.clone();
     tokio::runtime::Runtime::new()?.block_on(async {
         let listener = tokio::net::TcpListener::bind(cli.listen).await?;
         tracing::info!(address = %listener.local_addr()?, "listening");
-        tokio::spawn(rounds(gate));
+        tokio::spawn(rounds(ticking));
         axum::serve(listener, router)
             .with_graceful_shutdown(stop())
             .await?;
