@@ -283,6 +283,19 @@ impl XeroClient {
     /// Invoices for one status, every page. Kept for existing callers;
     /// [`XeroClient::get_invoices_filtered`] adds a type and a date range.
     pub fn get_invoices(&mut self, status: Option<&str>) -> XeroResult<Vec<XeroInvoice>> {
+        // WHY: the old body did a single un-paged GET and could not combine a
+        // status with a Type or a date range; it now delegates so every page
+        // is walked:
+        //
+        // if let Some(s) = status {
+        //     let where_val = format!("Status==\"{s}\"");
+        //     let resp: InvoicesResponse =
+        //         self.get("Invoices", Some(&[("where", where_val.as_str())]))?;
+        //     Ok(resp.invoices)
+        // } else {
+        //     let resp: InvoicesResponse = self.get("Invoices", None)?;
+        //     Ok(resp.invoices)
+        // }
         self.get_invoices_filtered(status, None, None, None)
     }
 
@@ -306,6 +319,15 @@ impl XeroClient {
         }
         if let (Some(from), Some(to)) = (from, to) {
             clauses.push(date_range_clause(from, to));
+        }
+        // WHY: a lone bound must still filter; the previous code only pushed
+        // a clause when both bounds were given, silently dropping a single
+        // `from` or `to`.
+        if let (Some(from), None) = (from, to) {
+            clauses.push(date_from_clause(from));
+        }
+        if let (None, Some(to)) = (from, to) {
+            clauses.push(date_before_clause(to));
         }
         let query = if clauses.is_empty() {
             Vec::new()
@@ -402,6 +424,16 @@ pub fn date_range_clause(from: NaiveDate, to: NaiveDate) -> String {
         ymd(from),
         ymd(to)
     )
+}
+
+/// The `from` half of a range on its own: `Date>=DateTime(YYYY, MM, DD)`.
+fn date_from_clause(from: NaiveDate) -> String {
+    format!("Date>=DateTime({})", ymd(from))
+}
+
+/// The `to` half of a range on its own: `Date<DateTime(YYYY, MM, DD)`.
+fn date_before_clause(to: NaiveDate) -> String {
+    format!("Date<DateTime({})", ymd(to))
 }
 
 fn ymd(date: NaiveDate) -> String {

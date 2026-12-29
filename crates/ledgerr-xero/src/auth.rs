@@ -202,6 +202,11 @@ impl XeroAuth {
             self.config.scopes.join(" ")
         };
 
+        // WHY: the authorize address is now a constructor argument so tests
+        // can point the flow at a fake server; production passes
+        // XeroEndpoints::production(). The old line hardcoded the constant:
+        //
+        // let mut url = Url::parse(AUTH_URL).map_err(|e| XeroError::Auth(e.to_string()))?;
         let mut url = Url::parse(&self.endpoints.authorize_url)
             .map_err(|e| XeroError::Auth(e.to_string()))?;
         url.query_pairs_mut()
@@ -228,6 +233,10 @@ impl XeroAuth {
             .ok_or_else(|| XeroError::Auth("No pending auth flow".into()))?;
 
         if state != pending.csrf_state {
+            // WHY: "CSRF state mismatch" is jargon; the new text tells the
+            // operator what happened without the term:
+            //
+            // return Err(XeroError::Auth("CSRF state mismatch".into()));
             return Err(XeroError::Auth(
                 "The state in that address does not match this sign-in attempt".into(),
             ));

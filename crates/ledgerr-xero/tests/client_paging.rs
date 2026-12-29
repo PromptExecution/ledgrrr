@@ -306,6 +306,46 @@ fn get_invoices_keeps_its_existing_signature_and_pages() {
 }
 
 #[test]
+fn max_pages_is_fifty() {
+    // The hard stop is a published contract: a server that never ends stops
+    // after exactly this many pages.
+    assert_eq!(MAX_PAGES, 50);
+}
+
+#[test]
+fn a_single_date_bound_is_used_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = FakeServer::start(Arc::new(|_req| {
+        FakeResponse::json(&invoice_page(
+            &[bill("inv-1", serde_json::json!(35.1))],
+            1,
+            1,
+        ))
+    }));
+
+    let mut client = client(&dir, &server);
+    // Only `from` is given: the filter must carry the Date>= half alone.
+    client
+        .get_invoices_filtered(None, None, Some(date(2026, 8, 1)), None)
+        .unwrap();
+    // Only `to` is given: the filter must carry the Date< half alone.
+    client
+        .get_invoices_filtered(None, None, None, Some(date(2026, 9, 1)))
+        .unwrap();
+
+    let log = server.log();
+    assert_eq!(
+        log[0].where_clause().as_deref(),
+        Some("Date>=DateTime(2026, 08, 01)")
+    );
+    assert_eq!(
+        log[1].where_clause().as_deref(),
+        Some("Date<DateTime(2026, 09, 01)")
+    );
+    server.stop();
+}
+
+#[test]
 fn payment_is_reconciled_true_or_false() {
     let dir = tempfile::tempdir().unwrap();
     let server = FakeServer::start(Arc::new(|req| {

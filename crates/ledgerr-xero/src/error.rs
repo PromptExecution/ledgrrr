@@ -26,6 +26,10 @@ pub enum XeroError {
     #[error("OAuth2 error: {0}")]
     Auth(String),
 
+    // WHY: "Run xero auth flow first" named a flow the operator cannot run;
+    // the sign-in is `ledgerr-xero login`. The old text was:
+    //
+    // #[error("No active Xero tenant. Run xero auth flow first.")]
     #[error("No active Xero tenant. Run the Xero sign-in flow first.")]
     NoTenant,
 

@@ -227,7 +227,8 @@ fn charges_lists_every_kind_hides_the_rest_and_ends_with_the_caveat() {
                 Some("AUD"),
                 &["Consulting"],
             ),
-            // Not charges:
+            // Not charges. Each row below carries its own amount so the
+            // absence checks look for money the output never prints.
             bank_body(
                 "bt-2",
                 "SPEND-TRANSFER",
@@ -236,7 +237,7 @@ fn charges_lists_every_kind_hides_the_rest_and_ends_with_the_caveat() {
                 "2026-08-14T00:00:00",
                 Some("Example Pty Ltd"),
                 Some("T-1"),
-                "1.0",
+                "13.79",
                 Some("AUD"),
                 &["Transfer"],
             ),
@@ -248,7 +249,7 @@ fn charges_lists_every_kind_hides_the_rest_and_ends_with_the_caveat() {
                 "2026-08-15T00:00:00",
                 Some("Example Pty Ltd"),
                 Some("R-1"),
-                "2.0",
+                "21.47",
                 Some("AUD"),
                 &["Sale"],
             ),
@@ -260,9 +261,21 @@ fn charges_lists_every_kind_hides_the_rest_and_ends_with_the_caveat() {
                 "2026-08-16T00:00:00",
                 Some("Example Pty Ltd"),
                 Some("D-1"),
-                "3.0",
+                "23.87",
                 Some("AUD"),
                 &["Gone"],
+            ),
+            bank_body(
+                "bt-v",
+                "SPEND",
+                "VOIDED",
+                Some(false),
+                "2026-08-18T00:00:00",
+                Some("Example Pty Ltd"),
+                Some("V-1"),
+                "31.19",
+                Some("AUD"),
+                &["Voided line"],
             ),
             // Right kind, wrong contact.
             bank_body(
@@ -311,16 +324,39 @@ fn charges_lists_every_kind_hides_the_rest_and_ends_with_the_caveat() {
                 &["Printer paper"],
                 &["pay-1", "pay-2"],
             ),
-            // Not charges:
+            // Not charges: a DRAFT bill, a DELETED bill and a VOIDED bill,
+            // each with its own amount.
             bill_body(
                 "inv-2",
                 "DRAFT",
                 "2026-08-21T00:00:00",
                 "Example Pty Ltd",
                 "BILL-2",
-                "5.0",
+                "37.41",
                 "AUD",
                 &["Draft"],
+                &[],
+            ),
+            bill_body(
+                "inv-5",
+                "DELETED",
+                "2026-08-24T00:00:00",
+                "Example Pty Ltd",
+                "BILL-5",
+                "43.67",
+                "AUD",
+                &["Deleted"],
+                &[],
+            ),
+            bill_body(
+                "inv-6",
+                "VOIDED",
+                "2026-08-25T00:00:00",
+                "Example Pty Ltd",
+                "BILL-6",
+                "47.29",
+                "AUD",
+                &["Voided"],
                 &[],
             ),
             bill_body(
@@ -383,11 +419,33 @@ fn charges_lists_every_kind_hides_the_rest_and_ends_with_the_caveat() {
     assert!(out.contains("reconciled: no"), "out: {out}");
     // A month without charges.
     assert!(out.contains("2026-09 not found"), "out: {out}");
-    // Nothing hidden: no transfers, no RECEIVE, no DELETED, no DRAFT, no Other Co.
-    assert!(!out.contains("Transfer"), "out: {out}");
+    // Nothing hidden: no transfer, no RECEIVE, no DELETED or VOIDED bank
+    // line, no DRAFT, DELETED or VOIDED bill, no Other Co. Each check looks
+    // for the row's own amount, which only a printed charge could show.
+    assert!(!out.contains("13.79"), "a transfer is not a charge: {out}");
+    assert!(!out.contains("21.47"), "a RECEIVE is not a charge: {out}");
+    assert!(
+        !out.contains("23.87"),
+        "a DELETED bank line is not a charge: {out}"
+    );
+    assert!(
+        !out.contains("31.19"),
+        "a VOIDED bank line is not a charge: {out}"
+    );
+    assert!(
+        !out.contains("37.41"),
+        "a DRAFT bill is not a charge: {out}"
+    );
+    assert!(
+        !out.contains("43.67"),
+        "a DELETED bill is not a charge: {out}"
+    );
+    assert!(
+        !out.contains("47.29"),
+        "a VOIDED bill is not a charge: {out}"
+    );
     assert!(!out.contains("Other Co"), "out: {out}");
     assert!(!out.contains("99.0"), "out: {out}");
-    assert!(!out.contains("Draft"), "out: {out}");
     // The closing caveat.
     assert!(
         out.contains("not visible to this API") && out.contains("not found"),
