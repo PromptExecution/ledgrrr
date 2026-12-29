@@ -49,7 +49,7 @@ ledgrrr-cases --config cases.toml --store cases.db
 
 There is no TLS. Listen on loopback, or on a private network that encrypts.
 
-- **Health:** `GET /healthz` needs no token. It answers 503 once a ticket has waited 15 minutes for the ticket system.
+- **Health:** `GET /healthz` needs no token. It answers 503 once a ticket has waited 15 minutes for the ticket system, or for being purged after its last day.
 - **Backup:** `ledgrrr-cases --store cases.db --back-up copy.db` makes a checked copy while the service runs. It holds people's words, also
   those purged since, so delete old copies.
 - **Restore:** put the copy in the store's place. Requests made after the copy are unknown, so callers hand them in again.

@@ -128,7 +128,8 @@ pub fn app(gate: Arc<Gate>, callers: &[Caller], allowed_hosts: &[String]) -> Rou
 
 /// Needs no token and names nothing. 503 once a ticket has waited longer than it should, so that any monitor can raise an alarm.
 async fn healthz(State(gate): State<Arc<Gate>>) -> Response {
-    let Ok(Ok((waiting, oldest))) = tokio::task::spawn_blocking(move || gate.waiting()).await
+    let Ok(Ok((waiting, oldest))) =
+        tokio::task::spawn_blocking(move || gate.waiting(Utc::now())).await
     else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };

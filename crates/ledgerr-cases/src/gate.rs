@@ -40,6 +40,9 @@ CREATE TRIGGER IF NOT EXISTS case_number_is_final BEFORE UPDATE OF case_number O
   BEGIN SELECT RAISE(ABORT, 'a case number is final'); END;
 ";
 
+/// Goes up with every change to `SCHEMA` that an older or newer version cannot read.
+const SCHEMA_VERSION: i64 = 1;
+
 /// How long after a case number is issued the ticket is looked up once more. A ticket system can lose what it confirmed
 /// moments before a power cut.
 const RECHECK_AFTER: Duration = Duration::minutes(5);
@@ -189,7 +192,14 @@ impl Gate {
         // What a caller was told must survive a power cut. Purged text must not stay in the file.
         db.pragma_update(None, "synchronous", "FULL")?;
         db.pragma_update(None, "secure_delete", "ON")?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(Error::Corrupt(format!(
+                "the store has version {version}, this program knows {SCHEMA_VERSION}"
+            )));
+        }
         db.execute_batch(SCHEMA)?;
+        db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             db: Mutex::new(db),
             backend,
@@ -229,11 +239,12 @@ impl Gate {
         Ok(entry.map_or_else(|| Answer::refused("no such request"), |e| e.answer()))
     }
 
-    /// How many tickets wait for a case number, and since when the oldest does.
-    pub fn waiting(&self) -> Result<(u32, Option<DateTime<Utc>>)> {
+    /// How many tickets wait for a case number, or are past their last day and not purged yet, and since when the oldest does.
+    pub fn waiting(&self, now: DateTime<Utc>) -> Result<(u32, Option<DateTime<Utc>>)> {
         let (count, oldest): (u32, Option<String>) = self.db().query_row(
-            "SELECT count(*), min(received_at) FROM request WHERE case_number IS NULL AND ticket IS NOT NULL",
-            [],
+            "SELECT count(*), min(CASE WHEN case_number IS NULL THEN received_at ELSE date(expires_on, '+1 day') || 'T00:00:00Z' END)
+             FROM request WHERE ticket IS NOT NULL AND (case_number IS NULL OR expires_on < ?1)",
+            [now.date_naive().to_string()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let oldest = oldest
@@ -248,7 +259,7 @@ impl Gate {
         let due = {
             let db = self.db();
             let mut statement =
-                db.prepare("SELECT seq FROM request WHERE ticket IS NOT NULL AND (next_at <= ?1 OR expires_on < ?2) ORDER BY seq")?;
+                db.prepare("SELECT seq FROM request WHERE ticket IS NOT NULL AND (next_at <= ?1 OR (next_at IS NULL AND expires_on < ?2)) ORDER BY seq")?;
             let rows = statement
                 .query_map(params![stamp(now), now.date_naive().to_string()], |r| {
                     r.get::<_, i64>(0)
@@ -477,8 +488,7 @@ impl Gate {
         match purged {
             Ok(()) => {}
             Err(Step::Backend(e)) => {
-                tracing::warn!(request = entry.seq, error = %e, "expired but not purged yet");
-                return Ok(());
+                return self.retry(&entry, &format!("expired but not purged yet: {e}"), now);
             }
             Err(Step::Store(e)) => return Err(e),
         }
@@ -521,7 +531,6 @@ fn find(db: &Connection, caller: &str, request_id: &str) -> Result<Option<Entry>
         .transpose()
 }
 
-/// Tickets hold people's words. SQLite gives its side files the mode of the main one.
 /// A consistent copy of the store, also while the service runs. Never overwrites.
 pub fn back_up(store: &Path, to: &Path) -> Result<()> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -540,11 +549,16 @@ pub fn back_up(store: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Tickets hold people's words. SQLite gives its side files the mode of the main one. A file that is there already, for example
+/// from a restore, may have a looser mode.
 fn private_file(path: &Path) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.append(true).create(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?;
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    drop(file);
     Ok(())
 }
