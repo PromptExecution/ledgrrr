@@ -10,7 +10,7 @@ mod ticket;
 
 pub use backend::{Backend, BackendError, NoBackend};
 pub use config::{BackendConfig, Caller, Config};
-pub use gate::{Answer, Gate, Limits};
+pub use gate::{back_up, Answer, Gate, Limits};
 pub use server::app;
 pub use ticket::{Kind, Submission, Ticket};
 

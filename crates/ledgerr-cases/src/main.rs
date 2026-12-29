@@ -13,11 +13,18 @@ struct Cli {
     /// Loopback by default: there is no TLS here
     #[arg(long, env = "LEDGRRR_CASES_LISTEN", default_value = "127.0.0.1:8770")]
     listen: SocketAddr,
-    #[arg(long, env = "LEDGRRR_CASES_CONFIG")]
-    config: PathBuf,
+    #[arg(
+        long,
+        env = "LEDGRRR_CASES_CONFIG",
+        required_unless_present = "back_up"
+    )]
+    config: Option<PathBuf>,
     /// The SQLite file. Created if missing; back it up
     #[arg(long, env = "LEDGRRR_CASES_STORE")]
     store: PathBuf,
+    /// Copy the store to this new file and exit. Fine while the service runs
+    #[arg(long, value_name = "FILE")]
+    back_up: Option<PathBuf>,
 }
 
 fn main() {
@@ -32,8 +39,12 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let text = std::fs::read_to_string(&cli.config)
-        .map_err(|e| Error::Config(format!("{}: {e}", cli.config.display())))?;
+    if let Some(to) = &cli.back_up {
+        return ledgerr_cases::back_up(&cli.store, to);
+    }
+    let path = cli.config.unwrap_or_default();
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
     let config = Config::parse(&text)?;
     let backend: Box<dyn Backend> = match &config.backend {
         BackendConfig::None => {

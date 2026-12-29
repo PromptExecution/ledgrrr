@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use chrono::{DateTime, Days, Duration, NaiveDate, SecondsFormat, Utc};
 use rand::Rng;
-use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::{Backend, BackendError, Error, Result, Submission, Ticket};
@@ -227,6 +227,20 @@ impl Gate {
     pub fn status(&self, caller: &str, request_id: &str) -> Result<Answer> {
         let entry = find(&self.db(), caller, request_id)?;
         Ok(entry.map_or_else(|| Answer::refused("no such request"), |e| e.answer()))
+    }
+
+    /// How many tickets wait for a case number, and since when the oldest does.
+    pub fn waiting(&self) -> Result<(u32, Option<DateTime<Utc>>)> {
+        let (count, oldest): (u32, Option<String>) = self.db().query_row(
+            "SELECT count(*), min(received_at) FROM request WHERE case_number IS NULL AND ticket IS NOT NULL",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let oldest = oldest
+            .map(|at| at.parse())
+            .transpose()
+            .map_err(|_| Error::Corrupt("received_at".into()))?;
+        Ok((count, oldest))
     }
 
     /// Does what is due: tries again, looks again, purges. One failing ticket does not hold up the others.
@@ -508,6 +522,24 @@ fn find(db: &Connection, caller: &str, request_id: &str) -> Result<Option<Entry>
 }
 
 /// Tickets hold people's words. SQLite gives its side files the mode of the main one.
+/// A consistent copy of the store, also while the service runs. Never overwrites.
+pub fn back_up(store: &Path, to: &Path) -> Result<()> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let from = Connection::open_with_flags(store, flags)?;
+    from.busy_timeout(std::time::Duration::from_secs(5))?;
+    if to.exists() {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+    }
+    private_file(to)?;
+    from.backup(rusqlite::DatabaseName::Main, to, None)?;
+    let intact: String =
+        Connection::open(to)?.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    if intact != "ok" {
+        return Err(Error::Corrupt("the copy is not intact".into()));
+    }
+    Ok(())
+}
+
 fn private_file(path: &Path) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.append(true).create(true);

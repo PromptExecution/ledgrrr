@@ -1,0 +1,11 @@
+# Build from the repository root: podman build -f crates/ledgerr-cases/Containerfile -t ledgrrr-cases .
+FROM docker.io/library/rust:1-trixie AS build
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked -p ledgerr-cases
+
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/release/ledgrrr-cases /usr/local/bin/
+USER 65532:65532
+ENTRYPOINT ["ledgrrr-cases"]

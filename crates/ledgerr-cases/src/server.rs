@@ -5,9 +5,14 @@ use std::sync::Arc;
 use axum::extract::{Request, State};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use axum::Router;
 use chrono::Utc;
-use http::{header::AUTHORIZATION, request::Parts, StatusCode};
+use http::{
+    header::{AUTHORIZATION, CONTENT_TYPE},
+    request::Parts,
+    StatusCode,
+};
 use rmcp::handler::server::{tool::Extension, wrapper::Parameters};
 use rmcp::model::{CallToolResult, ServerCapabilities, ServerConfig};
 use rmcp::transport::streamable_http_server::{
@@ -19,6 +24,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::{Answer, Caller, Gate, Submission};
+
+/// How long a ticket may wait for the ticket system before `/healthz` says so.
+const LATE_AFTER_SECONDS: i64 = 900;
 
 #[derive(Clone)]
 struct Surface {
@@ -102,6 +110,9 @@ pub fn app(gate: Arc<Gate>, callers: &[Caller], allowed_hosts: &[String]) -> Rou
     config.legacy_session_mode = false; // each call stands alone, so there is no session to hijack or lose
     config.json_response = true;
     config.allowed_hosts.extend(allowed_hosts.iter().cloned());
+    let health = Router::new()
+        .route("/healthz", get(healthz))
+        .with_state(gate.clone());
     let surface = Surface { gate };
     let service = StreamableHttpService::new(
         move || Ok(surface.clone()),
@@ -112,6 +123,24 @@ pub fn app(gate: Arc<Gate>, callers: &[Caller], allowed_hosts: &[String]) -> Rou
     Router::new()
         .nest_service("/mcp", service)
         .layer(from_fn_with_state(callers, authorised))
+        .merge(health)
+}
+
+/// Needs no token and names nothing. 503 once a ticket has waited longer than it should, so that any monitor can raise an alarm.
+async fn healthz(State(gate): State<Arc<Gate>>) -> Response {
+    let Ok(Ok((waiting, oldest))) = tokio::task::spawn_blocking(move || gate.waiting()).await
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let seconds = oldest.map_or(0, |at| (Utc::now() - at).num_seconds().max(0));
+    let status = if seconds > LATE_AFTER_SECONDS {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+    let body = serde_json::json!({"waiting": waiting, "oldest_waiting_seconds": seconds});
+    let json = [(CONTENT_TYPE, "application/json")];
+    (status, json, body.to_string()).into_response()
 }
 
 /// Hashes are compared, so how long the comparison takes says nothing useful about a token.
