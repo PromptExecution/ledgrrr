@@ -15,6 +15,8 @@ struct World {
     /// The ticket arrives, the reply does not.
     reply_lost: bool,
     read_fails: bool,
+    purge_fails: bool,
+    purges: usize,
     /// Keeps something else than it was sent.
     garbles: bool,
     /// Says yes and keeps nothing.
@@ -73,9 +75,12 @@ impl Backend for Fake {
         }
     }
     fn purge(&self, id: &str) -> Result<(), BackendError> {
-        self.set(|w| {
-            w.tickets.insert(id[2..].into(), None);
-        });
+        let mut w = self.0.lock().unwrap();
+        w.purges += 1;
+        if w.purge_fails {
+            return Err(unknown());
+        }
+        w.tickets.insert(id[2..].into(), None);
         Ok(())
     }
 }
@@ -282,7 +287,7 @@ fn a_ticket_that_may_have_arrived_is_purged_too() {
     b.tick(Duration::days(91)); // cannot find out: keeps it, tries again
     assert_eq!(b.status(), Answer::Pending);
     b.fake.set(|w| w.reply_lost = false);
-    b.tick(Duration::days(91));
+    b.tick(Duration::days(91) + Duration::hours(1));
     assert!(b.fake.live().is_empty());
     assert!(refused(&b.status()));
 }
@@ -298,6 +303,45 @@ fn a_ticket_that_never_left_expires_without_the_backend() {
     });
     b.tick(Duration::days(2));
     assert!(refused(&b.status()));
+}
+
+#[test]
+fn a_failing_purge_is_tried_less_and_less_and_shows_as_waiting() {
+    let b = Bench::new();
+    b.submit(ticket("r1"));
+    b.tick(Duration::minutes(6)); // looked at once more, so nothing else is due
+    assert_eq!(b.gate.waiting(noon()).unwrap().0, 0);
+    b.fake.set(|w| w.purge_fails = true);
+    let after = Duration::days(91);
+    for seconds in 0..60 {
+        b.tick(after + Duration::seconds(seconds));
+    }
+    let purges = b.fake.0.lock().unwrap().purges;
+    assert!((2..=5).contains(&purges), "{purges}");
+    let (waiting, since) = b.gate.waiting(noon() + after).unwrap();
+    assert_eq!(waiting, 1);
+    assert_eq!(since, Some("2030-04-11T00:00:00Z".parse().unwrap()));
+    b.fake.set(|w| w.purge_fails = false);
+    b.tick(after + Duration::hours(1));
+    assert!(b.fake.live().is_empty());
+    assert_eq!(b.gate.waiting(noon() + after).unwrap(), (0, None));
+}
+
+#[test]
+fn a_store_from_a_newer_version_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(&dir, &Fake::default(), Limits::default()));
+    let path = dir.path().join("cases.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 2).unwrap();
+    drop(db);
+    let newer = Gate::open(
+        &path,
+        Box::new(Fake::default()),
+        "owner@example.com",
+        Limits::default(),
+    );
+    assert!(newer.is_err());
 }
 
 #[test]
@@ -405,6 +449,10 @@ fn a_backup_taken_while_it_runs_can_be_restored() {
 fn only_the_owner_can_read_the_store() {
     use std::os::unix::fs::PermissionsExt;
     let b = Bench::new();
+    let store = b.dir.path().join("cases.db");
+    // As after a restore with the wrong mode.
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let b = b.restarted();
     b.submit(ticket("r1"));
     for file in std::fs::read_dir(b.dir.path()).unwrap() {
         assert_eq!(
