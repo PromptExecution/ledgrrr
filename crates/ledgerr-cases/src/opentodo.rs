@@ -73,8 +73,7 @@ impl OpenTodo {
         if base.scheme() != "https" && !(base.scheme() == "http" && local) {
             return Err(bad("base_url must be https, or http on localhost"));
         }
-        let id_ok = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
-        if project.is_empty() || !project.chars().all(id_ok) {
+        if !is_id(project) {
             return Err(bad("project is not an ID"));
         }
         let token = token.trim();
@@ -173,7 +172,7 @@ impl Backend for OpenTodo {
     }
 
     fn read(&self, id: &str) -> Reply<Option<Ticket>> {
-        let response = send(self.request(Method::GET, &format!("tasks/{id}"))?)?;
+        let response = send(self.request(Method::GET, &task_path(id)?)?)?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -195,8 +194,25 @@ impl Backend for OpenTodo {
     }
 
     fn purge(&self, id: &str) -> Reply<()> {
-        self.delete(&format!("tasks/{id}"))?; // to the trash first, or it cannot be purged
-        self.delete(&format!("tasks/{id}/purge"))
+        let task = task_path(id)?;
+        self.delete(&task)?; // to the trash first, or it cannot be purged
+        self.delete(&format!("{task}/purge"))
+    }
+}
+
+fn is_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+}
+
+/// The ID came from the server. It must not lead the token to another part of the API.
+fn task_path(id: &str) -> Reply<String> {
+    if is_id(id) {
+        Ok(format!("tasks/{id}"))
+    } else {
+        Err(BackendError::Unknown("the task's ID is not an ID".into()))
     }
 }
 

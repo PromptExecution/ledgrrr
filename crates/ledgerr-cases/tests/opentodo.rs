@@ -363,3 +363,13 @@ fn the_token_does_not_travel_in_the_clear() {
     assert!(OpenTodo::new("https://todo.example.com", "../me", "t").is_err());
     assert!(OpenTodo::new("https://todo.example.com", "p", " \n").is_err());
 }
+
+#[test]
+fn an_id_cannot_lead_elsewhere() {
+    let gone = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    assert_eq!(always(gone).read("t-1").unwrap(), None);
+    for bad in ["", "../projects/p", "t/../../me", "t?x=1"] {
+        assert!(always(gone).read(bad).is_err(), "{bad}");
+        assert!(always(gone).purge(bad).is_err(), "{bad}");
+    }
+}
