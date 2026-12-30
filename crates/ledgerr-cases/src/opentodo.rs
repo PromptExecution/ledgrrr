@@ -29,6 +29,9 @@ struct Task {
     title: String,
     description: Option<String>,
     assignee_id: Option<String>,
+    /// The project the task lives in. Checked on read so a task ID that resolves to another
+    /// project the token can read is, from the gate's side, not there.
+    project_id: Option<String>,
     deleted_at: Option<serde_json::Value>,
 }
 
@@ -177,6 +180,11 @@ impl Backend for OpenTodo {
             return Ok(None);
         }
         let task: Task = body(accepted(response)?)?;
+        // The gate's tickets live in the gate's project. A task ID that resolves to another
+        // project the token can read is, from the gate's side, not there.
+        if task.project_id.as_deref() != Some(self.project.as_str()) {
+            return Ok(None);
+        }
         if task.deleted_at.is_some() {
             return Ok(None);
         }

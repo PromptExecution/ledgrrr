@@ -308,7 +308,8 @@ fn the_gate_works_with_a_real_server() {
 }
 
 /// A server that gives one answer to everything.
-fn always(answer: &'static str) -> OpenTodo {
+fn always(answer: impl Into<String>) -> OpenTodo {
+    let answer = answer.into();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -372,4 +373,24 @@ fn an_id_cannot_lead_elsewhere() {
         assert!(always(gone).read(bad).is_err(), "{bad}");
         assert!(always(gone).purge(bad).is_err(), "{bad}");
     }
+}
+
+/// A 200 answer carrying one task JSON, for the fake server above.
+fn task_answer(task_json: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        task_json.len(),
+        task_json
+    )
+}
+
+#[test]
+fn a_task_from_another_project_is_not_there() {
+    // The gate's tickets live in the gate's project. A task ID that resolves to another project
+    // the token can read is, from the gate's side, not there; a task with no project_id at all
+    // fails closed too, rather than being taken for the gate's own.
+    let wrong_project = r#"{"id":"t-1","title":"x","description":"y","assignee_id":null,"project_id":"another-project","deleted_at":null}"#;
+    assert_eq!(always(task_answer(wrong_project)).read("t-1").unwrap(), None);
+    let no_project = r#"{"id":"t-1","title":"x","description":"y","assignee_id":null,"deleted_at":null}"#;
+    assert_eq!(always(task_answer(no_project)).read("t-1").unwrap(), None);
 }
