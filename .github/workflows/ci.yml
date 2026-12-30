@@ -177,6 +177,9 @@ jobs:
       - name: Run MVP E2E flow
         run: ./scripts/e2e_mvp.sh
 
+      - name: Spending audit end to end
+        run: just mvp-check
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
