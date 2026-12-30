@@ -50,3 +50,36 @@ jobs:
           image="ghcr.io/promptexecution/ledgrrr-cases:${{ github.sha }}"
           docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
           docker buildx imagetools inspect "$image" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Signed for the two consumers that verify: Rocky pulls under a sigstore policy, and the
+  # Lambda pre-deployment gate runs scripts/verify-deploy-image.sh. cosign-keyed sigstore in
+  # the LEGACY attachment format — v2's default, and the only format Podman's containers-image
+  # reads (v3's referrers bundle is invisible to it). --recursive signs every arch of the
+  # manifest list too, which Podman needs to reference per-arch digests. The key comes from
+  # CI secrets; custody (operator-held vs KMS) is the open #15 decision and this step's shape
+  # survives either. See docs/cases-image-signing.md.
+  sign:
+    if: github.event_name == 'push'
+    needs: together
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    env:
+      COSIGN_VERSION: 2.6.6
+      COSIGN_SUM: 5fa3aa8eb78b8bdb29f129ee080a7581b411fa2240e270174f8b0ce18ef78905
+      IMAGE: ghcr.io/promptexecution/ledgrrr-cases:${{ github.sha }}
+    steps:
+      - name: Download cosign, checksum first
+        run: |
+          curl -sfLO "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SUM}  cosign-linux-amd64" | sha256sum -c -
+          chmod +x cosign-linux-amd64
+          sudo mv cosign-linux-amd64 /usr/local/bin/cosign
+      - name: Sign the manifest list and every arch, then verify what was signed
+        env:
+          COSIGN_KEY: ${{ secrets.COSIGN_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          cosign sign --yes --key env://COSIGN_KEY --recursive "$IMAGE"
+          cosign verify --key env://COSIGN_KEY "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"
