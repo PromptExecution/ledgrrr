@@ -107,8 +107,13 @@ recipient_username = "the recipient's Vikunja username"
 - **Vikunja has no server-side idempotency** (go-vikunja/vikunja#3391). Every ticket carries a
   marker line `windyux-case-key:<key>` as its first description line; a retried create finds the
   first task by that marker — trash included — and returns its ID. Two genuinely simultaneous
-  creates under one key can both file: one gate instance serialises per key, so this needs two
-  gate instances pointed at one project.
+  creates under one key can both file, and **one gate instance can race**: a
+  submission and the gate's background retry worker can reach create for the
+  same key at the same time. Mitigation is central, in windyux — not a
+  Vikunja-specific lock here; a rare duplicate orphan stays in Vikunja as a
+  recorded open risk, and no reconciliation engine is built for it. The
+  upstream issue stays open; a patch or fork is an option if experience
+  justifies it.
 - If the server is down, the gate starts and tickets wait.
 - A ticket that the recipient deletes moves to Vikunja's trash (kept 30 days). At its expiry the
   gate purges it for good.
