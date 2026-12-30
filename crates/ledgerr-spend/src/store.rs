@@ -263,8 +263,23 @@ fn period_of(charge: &Charge) -> Period {
     (
         fold(&charge.row.service_provider_name),
         fold(&charge.row.billing_account_id),
-        charge.row.billing_period_start,
+        month_of(charge.row.billing_period_start),
     )
+}
+
+/// Exports are per calendar month, but some rows (Azure Marketplace) carry their own period inside it.
+fn month_of(start: DateTime<Utc>) -> DateTime<Utc> {
+    let day = start.date_naive();
+    day.with_day(1)
+        .unwrap_or(day)
+        .and_time(NaiveTime::MIN)
+        .and_utc()
+}
+
+/// Output reaches logs and agents, which need to tell accounts apart but not to know them.
+fn masked(account: &str) -> String {
+    let tail: Vec<char> = account.chars().rev().take(4).collect();
+    format!("...{}", tail.into_iter().rev().collect::<String>())
 }
 
 #[derive(Default)]
@@ -322,7 +337,7 @@ impl FeedStore {
         Self { dir: dir.into() }
     }
 
-    /// Replaces every stored row of each (ServiceProviderName, BillingAccountId, BillingPeriodStart)
+    /// Replaces every stored row of each (ServiceProviderName, BillingAccountId, month of BillingPeriodStart)
     /// present in `lines`. Providers re-export a whole month, so a month is a unit. All files of one
     /// export must come in one call. Refuses an empty import, and one that would lose charges of a
     /// stored month unless `allow_loss`.
@@ -380,13 +395,13 @@ impl FeedStore {
                     "{} {} from {}: the import would lose stored charges: {loss}. Import every file of the \
                      export together, or allow the loss if the provider really dropped them",
                     key.0,
-                    key.1,
+                    masked(&key.1),
                     utc(key.2)
                 )));
             }
             summary.periods.push(PeriodChange {
                 provider: key.0,
-                billing_account: key.1,
+                billing_account: masked(&key.1),
                 billing_period_start: utc(key.2),
                 rows_before: before.lines.len(),
                 rows_after: after.0,
