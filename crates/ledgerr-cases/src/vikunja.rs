@@ -1,12 +1,26 @@
 //! Tickets as tasks in one Vikunja project, over its v2 REST API (<https://vikunja.io/docs/api-v2/>).
 //!
 //! Vikunja has no server-side idempotency for task creation (go-vikunja/vikunja#3391: "the server
-//! assigns every id, and no create accepts a key or client identifier"). So `create` is idempotent
-//! by construction: every ticket carries a marker line holding the gate's key, and a retried create
-//! finds the first task by that marker — trash included — and returns its ID. Accepted race, the
-//! same trade-off every Vikunja client makes today: two creates that are genuinely simultaneous
-//! under one key can both file. The gate serialises per key inside one process, so this needs two
-//! gate instances pointed at one project.
+//! assigns every id, and no create accepts a key or client identifier"). That issue stays open
+//! upstream; forking is an option, not an obligation. So `create` is idempotent by construction:
+//! every ticket carries a marker line holding the gate's key, and a retried create finds the first
+//! task by that marker — trash included — and returns its ID. The marker must be the description's
+//! exact first line, so a key that is a prefix of another key cannot claim the other's ticket.
+//!
+//! Accepted race, the same trade-off every Vikunja client makes today: two creates that are
+//! genuinely simultaneous under one key can both file. **One gate instance can race**: a
+//! submission and the gate's background retry worker can reach `create` for the same key at the
+//! same time. Mitigation is central, in windyux (its `Cases::file` files under deterministic
+//! per-message request ids and tracks unfiled messages) — not a Vikunja-specific lock here. If a
+//! race ever files a duplicate, the orphan stays in Vikunja as a recorded open risk; no
+//! reconciliation engine is built for it.
+//!
+//! Accepted limitations, documented rather than engineered away: the key lookup walks list
+//! endpoints linearly, bounded — a project larger than the cap is refused and the operator splits
+//! it; optimise when measured usage warrants it. Deletes retry briefly against Vikunja's SQLite
+//! "database is locked"; if contention becomes significant, PostgreSQL is the escalation path.
+//! Auth is API tokens only — Vikunja's JWT sessions proved flaky for a long-lived service
+//! identity, and the constructor refuses anything that is not a `tk_` token.
 //!
 //! # Who the recipient is
 //!
@@ -47,6 +61,8 @@ pub struct Vikunja {
     api: Url,
     /// The project's numeric ID.
     project: String,
+    /// The same ID as a number, for the checks below — parsed once, at construction.
+    project_id: i64,
     token: String,
     /// The recipient's email, as the private config names it.
     recipient: String,
@@ -109,6 +125,9 @@ impl Vikunja {
         if project.is_empty() || !project.chars().all(|c| c.is_ascii_digit()) {
             return Err(bad("project is not a Vikunja project ID"));
         }
+        let project_id: i64 = project
+            .parse()
+            .map_err(|_| bad("project is not a Vikunja project ID"))?;
         let token = token.trim();
         if !token.starts_with("tk_") || token.len() < 12 {
             return Err(bad("the token is not a Vikunja API token (tk_…)"));
@@ -135,6 +154,7 @@ impl Vikunja {
                 .join("/api/v2/")
                 .map_err(|_| bad("base_url is not a URL"))?,
             project: project.to_owned(),
+            project_id,
             token: token.to_owned(),
             recipient: recipient.trim().to_ascii_lowercase(),
             recipient_username: username.to_owned(),
@@ -279,7 +299,7 @@ impl Vikunja {
         let trashed: Vec<Task> = self.get_all("tasks/deleted")?;
         let mine = trashed
             .into_iter()
-            .filter(|t| t.project_id == Some(self.project.parse().unwrap_or_default()))
+            .filter(|t| t.project_id == Some(self.project_id))
             .find(|t| has_marker(t, marker.as_str()));
         Ok(mine.map(|t| t.id))
     }
@@ -313,6 +333,11 @@ impl Backend for Vikunja {
             return Ok(None);
         }
         let task: Task = body(accepted(response)?)?;
+        // The gate's tickets live in the gate's project. A task ID that resolves elsewhere
+        // (the token can read other projects) is, from the gate's side, not there.
+        if task.project_id != Some(self.project_id) {
+            return Ok(None);
+        }
         if task.deleted_at.is_some() {
             return Ok(None);
         }
@@ -359,10 +384,13 @@ fn validate_key(key: &str) -> Reply<()> {
     }
 }
 
+/// The marker is the description's FIRST LINE and must match it exactly: a key that is a
+/// prefix of another key must not claim the other's ticket.
 fn has_marker(task: &Task, marker: &str) -> bool {
-    task.description
-        .as_deref()
-        .is_some_and(|d| d.starts_with(marker))
+    task.description.as_deref().is_some_and(|d| match d.split_once('\n') {
+        Some((first, _)) => first == marker,
+        None => d == marker,
+    })
 }
 
 /// The marker line is the adapter's, not the ticket's: it comes off before the read-back match.
@@ -481,6 +509,16 @@ mod tests {
         ));
         assert!(!has_marker(&task(Some("other"), vec![]), "windyux-case-key:call-1"));
         assert!(!has_marker(&task(None, vec![]), "windyux-case-key:call-1"));
+        // Exact first line: a key that prefixes another key must not claim the other's ticket.
+        assert!(!has_marker(
+            &task(Some("windyux-case-key:call-1-extra\nbody"), vec![]),
+            "windyux-case-key:call-1"
+        ));
+        // The marker alone, with no body line, still matches exactly.
+        assert!(has_marker(
+            &task(Some("windyux-case-key:call-1"), vec![]),
+            "windyux-case-key:call-1"
+        ));
         assert_eq!(strip_marker("windyux-case-key:call-1\nthe body"), "the body");
         assert_eq!(strip_marker("windyux-case-key:call-1"), "");
         assert_eq!(
