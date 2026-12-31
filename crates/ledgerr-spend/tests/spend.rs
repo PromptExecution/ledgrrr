@@ -1017,3 +1017,31 @@ fn command_line_round_trip() {
     let error = String::from_utf8(bad.stderr).unwrap();
     assert!(error.contains("azure-bad-cost.csv: line 5"), "{error}");
 }
+
+/// Azure Marketplace rows carry their own billing period inside the month, and a re-export may move it.
+#[test]
+fn a_charge_whose_billing_period_start_moves_within_the_month_is_counted_once() {
+    let (_dir, store) = store();
+    let month = azure("azure-2026-12.csv");
+    let mut moved = month.clone();
+    moved[0] = moved[0].replace(
+        "\"BillingPeriodStart\":\"2026-12-01T",
+        "\"BillingPeriodStart\":\"2026-12-26T",
+    );
+    assert_ne!(moved[0], month[0]);
+    store.import(&moved, false).unwrap();
+    let again = store.import(&month, false).unwrap();
+    assert_eq!((again.added, again.replaced), (0, 4));
+    assert_eq!(billed(&store), dec("11.71001234567"));
+}
+
+#[test]
+fn an_import_never_shows_the_whole_billing_account_id() {
+    let (_dir, store) = store();
+    let summary = store.import(&azure("azure-2026-12.csv"), false).unwrap();
+    assert_eq!(summary.periods[0].billing_account, "...mple");
+    let fewer = &azure("azure-2026-12.csv")[..1];
+    let error = store.import(fewer, false).unwrap_err().to_string();
+    assert!(error.contains("...mple"), "{error}");
+    assert!(!error.contains("billingprofiles"), "{error}");
+}
