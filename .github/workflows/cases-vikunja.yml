@@ -1,0 +1,25 @@
+name: Case gate against Vikunja
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - crates/ledgerr-cases/**
+      - .github/workflows/cases-vikunja.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  vikunja:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cases-vikunja
+      - run: cargo test --locked -p ledgerr-cases --test vikunja -- --include-ignored
