@@ -7,6 +7,7 @@ mod config;
 mod gate;
 mod opentodo;
 mod server;
+mod store;
 mod ticket;
 mod vikunja;
 
@@ -14,6 +15,7 @@ pub use backend::{Backend, BackendError, NoBackend};
 pub use config::{BackendConfig, Caller, Config};
 pub use gate::{back_up, Answer, Gate, Limits};
 pub use opentodo::OpenTodo;
+pub use store::{migrate, Entry, Issued, Kept, Keep, PostgresStore, SqliteStore, Store};
 pub use vikunja::Vikunja;
 pub use server::app;
 pub use ticket::{Kind, Submission, Ticket};
@@ -26,6 +28,8 @@ pub enum Error {
     Corrupt(String),
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Pg(#[from] tokio_postgres::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

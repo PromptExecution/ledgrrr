@@ -15,6 +15,12 @@ pub struct Config {
     pub recipient: String,
     #[serde(default)]
     pub limits: Limits,
+    /// Postgres URL of the ledger store: the gate's own schema `ledgrrr_gate` in the shared neondb
+    /// database, reached by the gate's own role. When set, the gate keeps its ledger there instead of
+    /// in the SQLite file. The URL holds credentials, so it belongs in this private file or the
+    /// environment, never in arguments or logs.
+    #[serde(default)]
+    pub store_uri: Option<String>,
     /// Names this service is reached by, besides localhost.
     #[serde(default)]
     pub allowed_hosts: Vec<String>,

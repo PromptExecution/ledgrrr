@@ -5,8 +5,8 @@ use std::sync::Arc;
 use chrono::Utc;
 use clap::Parser;
 use ledgerr_cases::{
-    app, Backend, BackendConfig, BackendError, Config, Error, Gate, NoBackend, OpenTodo, Result,
-    Vikunja,
+    app, Backend, BackendConfig, BackendError, Config, Error, Gate, NoBackend, OpenTodo,
+    PostgresStore, Result, SqliteStore, Store, Vikunja,
 };
 
 /// Takes tickets from agents over MCP at /mcp, and issues a case number once the ticket system has the ticket
@@ -19,15 +19,28 @@ struct Cli {
     #[arg(
         long,
         env = "LEDGRRR_CASES_CONFIG",
-        required_unless_present = "back_up"
+        required_unless_present_any = ["back_up", "migrate_store"]
     )]
     config: Option<PathBuf>,
-    /// The SQLite file. Created if missing; back it up
-    #[arg(long, env = "LEDGRRR_CASES_STORE")]
-    store: PathBuf,
-    /// Copy the store to this new file and exit. Fine while the service runs
+    /// The SQLite file. Created if missing; back it up. Not together with --store-uri
+    #[arg(
+        long,
+        env = "LEDGRRR_CASES_STORE",
+        required_unless_present_any = ["back_up", "store_uri", "migrate_store"]
+    )]
+    store: Option<PathBuf>,
+    /// Postgres URL of the ledger store: the gate's own schema in the shared database, reached by the
+    /// gate's own role. Overrides the config's store_uri. The URL holds credentials: give it through
+    /// the environment or the private config, never as a bare argument in a shared shell.
+    #[arg(long, env = "LEDGRRR_CASES_STORE_URI", value_name = "URI")]
+    store_uri: Option<String>,
+    /// Copy the store to this new file and exit. Fine while the service runs. SQLite only
     #[arg(long, value_name = "FILE")]
     back_up: Option<PathBuf>,
+    /// Copy the SQLite ledger at this path into the Postgres store and exit. Rows keep their seq;
+    /// sequences are re-based. Fine while the service runs
+    #[arg(long, value_name = "SQLITE_FILE")]
+    migrate_store: Option<PathBuf>,
 }
 
 fn main() {
@@ -43,12 +56,55 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     if let Some(to) = &cli.back_up {
-        return ledgerr_cases::back_up(&cli.store, to);
+        let store = cli
+            .store
+            .clone()
+            .ok_or_else(|| Error::Config("--back_up needs --store (a SQLite file)".into()))?;
+        if cli.store_uri.is_some() {
+            return Err(Error::Config(
+                "--back_up copies a SQLite file; it has no meaning with --store-uri".into(),
+            ));
+        }
+        return ledgerr_cases::back_up(&store, to);
     }
-    let path = cli.config.unwrap_or_default();
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
-    let config = Config::parse(&text)?;
+    if let Some(from) = &cli.migrate_store {
+        let config = match &cli.config {
+            Some(path) => Some(read_config(path)?),
+            None => None,
+        };
+        let uri = cli
+            .store_uri
+            .or_else(|| config.and_then(|c| c.store_uri))
+            .ok_or_else(|| {
+                Error::Config(
+                    "--migrate_store needs a Postgres target: --store-uri or store_uri in the config"
+                        .into(),
+                )
+            })?;
+        let (requests, events) = ledgerr_cases::migrate(from, &uri)?;
+        tracing::info!(requests, events, "the ledger is in postgres now");
+        return Ok(());
+    }
+    let path = cli
+        .config
+        .clone()
+        .ok_or_else(|| Error::Config("--config is required to serve".into()))?;
+    let config = read_config(&path)?;
+    let store_uri = cli.store_uri.or_else(|| config.store_uri.clone());
+    let store: Box<dyn Store> = match (&cli.store, &store_uri) {
+        (Some(path), None) => Box::new(SqliteStore::open(path)?),
+        (None, Some(uri)) => Box::new(PostgresStore::open(uri)?),
+        (Some(_), Some(_)) => {
+            return Err(Error::Config(
+                "choose one store: --store (SQLite) or --store-uri (Postgres), not both".into(),
+            ))
+        }
+        (None, None) => {
+            return Err(Error::Config(
+                "no store: give --store (a SQLite file) or --store-uri (Postgres)".into(),
+            ))
+        }
+    };
     let backend: Box<dyn Backend> = match &config.backend {
         BackendConfig::None => {
             tracing::warn!(
@@ -96,8 +152,8 @@ fn run(cli: Cli) -> Result<()> {
             Box::new(vikunja)
         }
     };
-    let gate = Arc::new(Gate::open(
-        &cli.store,
+    let gate = Arc::new(Gate::open_store(
+        store,
         backend,
         &config.recipient,
         config.limits,
@@ -114,6 +170,12 @@ fn run(cli: Cli) -> Result<()> {
             .await?;
         Ok(())
     })
+}
+
+fn read_config(path: &std::path::Path) -> Result<Config> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
+    Config::parse(&text)
 }
 
 async fn rounds(gate: Arc<Gate>) {
