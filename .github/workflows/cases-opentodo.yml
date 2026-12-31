@@ -1,0 +1,25 @@
+name: Case gate against OpenTodo
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - crates/ledgerr-cases/**
+      - .github/workflows/cases-opentodo.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  opentodo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cases-opentodo
+      - run: cargo test --locked -p ledgerr-cases --test opentodo -- --include-ignored

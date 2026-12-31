@@ -56,6 +56,27 @@ There is no TLS. Listen on loopback, or on a private network that encrypts.
 - **New token for a caller:** change `token_hash` and restart. Its requests stay, because they belong to the name.
 - **Image:** `podman build -f crates/ledgerr-cases/Containerfile -t ledgrrr-cases .` from the repository root.
 
+## OpenTodo
+
+Each ticket becomes a task in one project of an [OpenTodo](https://github.com/OpenTodoApp/OpenTodo) server, assigned to the recipient.
+
+```toml
+[backend]
+kind = "opentodo"
+base_url = "https://todo.example.com"    # or http on localhost
+project = "the project's ID"
+token_file = "/run/secrets/opentodo-token"
+```
+
+- The gate needs an account of its own: an editor of that project, with a `full` API token. OpenTodo's `agent` tokens cannot assign.
+- **Only the recipient and that account may be in the project.** If anyone else is, or the recipient is not, the gate does not start. If that
+  changes later, new tickets wait.
+- If the server is down, the gate starts and tickets wait.
+- A ticket that the recipient deletes moves to OpenTodo's trash. At its expiry the gate purges it there.
+- Backups of the OpenTodo server are not purged.
+
+`just cases-opentodo-test` runs the gate against a real server in a container. It needs Docker.
+
 ## Another ticket system
 
 Implement `Backend`: `create`, `read` and `purge`. It needs a create that is safe to repeat under one key.
