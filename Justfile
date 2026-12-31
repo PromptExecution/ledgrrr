@@ -111,6 +111,15 @@ cases-test:
     cargo test -p ledgerr-cases
     cargo clippy -p ledgerr-cases --all-targets -- -D warnings
 
+# Test that gate against a real OpenTodo server in a container. Needs Docker.
+cases-opentodo-test:
+    cargo test -p ledgerr-cases --test opentodo -- --ignored
+
+# Test the gate against a real Vikunja server in a container. Needs Docker, or
+# Podman via CASES_CONTAINER_RUNTIME=podman.
+cases-vikunja-test:
+    cargo test -p ledgerr-cases --test vikunja -- --ignored
+
 # Test the record of what we know about buying parts.
 supply-test:
     cargo test -p ledgerr-supply

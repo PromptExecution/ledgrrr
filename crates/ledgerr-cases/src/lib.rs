@@ -5,12 +5,16 @@
 mod backend;
 mod config;
 mod gate;
+mod opentodo;
 mod server;
 mod ticket;
+mod vikunja;
 
 pub use backend::{Backend, BackendError, NoBackend};
 pub use config::{BackendConfig, Caller, Config};
 pub use gate::{back_up, Answer, Gate, Limits};
+pub use opentodo::OpenTodo;
+pub use vikunja::Vikunja;
 pub use server::app;
 pub use ticket::{Kind, Submission, Ticket};
 

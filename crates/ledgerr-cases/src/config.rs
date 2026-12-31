@@ -1,6 +1,7 @@
 //! Private data: the file names a person and holds hashes of the callers' tokens. It never belongs in a public repository.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
@@ -27,6 +28,27 @@ pub struct Config {
 pub enum BackendConfig {
     /// Tickets are kept here and wait. Nobody gets a case number.
     None,
+    /// Tasks in one project of an OpenTodo server.
+    Opentodo {
+        /// `https://…`, or `http://` on localhost.
+        base_url: String,
+        /// The project's ID.
+        project: String,
+        /// Holds the API token of the gate's own account, an editor of that project.
+        token_file: PathBuf,
+    },
+    /// Tasks in one project of a Vikunja server, over its v2 API.
+    Vikunja {
+        /// `https://…`, or `http://` on localhost.
+        base_url: String,
+        /// The project's numeric ID.
+        project: String,
+        /// Holds an API token (`tk_…`) of the gate's own account, a member of that project.
+        token_file: PathBuf,
+        /// The recipient's Vikunja username. Vikunja hides members' emails from non-admin
+        /// viewers, so the private config names the account delivery is proved against.
+        recipient_username: String,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -41,12 +63,13 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         let bad = |why: String| Error::Config(why);
         // toml's own message quotes the line, which can be private.
-        let config: Self =
+        let mut config: Self =
             toml::from_str(text).map_err(|e: toml::de::Error| bad(e.message().to_owned()))?;
         if config.schema != 1 {
             return Err(bad(format!("schema {} is not supported", config.schema)));
         }
-        if config.recipient.trim().is_empty() {
+        config.recipient = config.recipient.trim().to_ascii_lowercase();
+        if config.recipient.is_empty() {
             return Err(bad("recipient is empty".into()));
         }
         if config.callers.is_empty() {
