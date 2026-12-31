@@ -59,7 +59,7 @@ impl Server {
             .subsec_nanos();
         let stamp = format!("{}-{nanos}", std::process::id());
         let container = rt(&[
-            "run", "--detach", "--publish", &format!("127.0.0.1:{port}:3456"),
+            "run", "--detach", "--user", "0:0", "--publish", &format!("127.0.0.1:{port}:3456"),
             "--volume", &format!("cases-vikunja-{stamp}-files:/app/vikunja/files"),
             "--volume", &format!("cases-vikunja-{stamp}-db:/db"),
             "--env", &format!("VIKUNJA_SERVICE_PUBLICURL={url}/"),
