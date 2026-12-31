@@ -106,6 +106,11 @@ spend-authority-test:
     cargo test -p ledgerr-spend-authority
     cargo clippy -p ledgerr-spend-authority --all-targets -- -D warnings
 
+# Test the gate that issues case numbers for tickets.
+cases-test:
+    cargo test -p ledgerr-cases
+    cargo clippy -p ledgerr-cases --all-targets -- -D warnings
+
 # Test the record of what we know about buying parts.
 supply-test:
     cargo test -p ledgerr-supply

@@ -77,6 +77,7 @@ Current operating assumptions:
 - arc-kit-au (`crates/arc-kit-au`) is the evidence traceability layer — petgraph-backed, deterministic Blake3 node identity, surfaced through `ledgerr_evidence` MCP tool.
 - Permission to spend money comes only from `crates/ledgerr-spend-authority` (binary `ledgrrr-spend`): mandates by people, short grants to agents, expiring snapshots for whoever enforces. This repository is public; real mandates and registries never go in it.
 - What we know about buying a part (owned, price, MOQ, suppliers, stock, lead time) comes only from `crates/ledgerr-supply` (binary `ledgrrr-supply`), with its source. Unknown stays `unknown`: research it, `submit` what you found, and never fill in a number from memory. Real supply records never go in this repository.
+- Tickets reach a ticket system only through `crates/ledgerr-cases` (binary `ledgrrr-cases`), which issues a case number once the ticket was read back. `pending` is not a case number: never make one up. Its config names people and never goes in this repository.
 - b00t-iface CapabilityOffer handshake enables inter-node capability negotiation before tool wiring.
 
 Desktop control-plane milestones complete:
