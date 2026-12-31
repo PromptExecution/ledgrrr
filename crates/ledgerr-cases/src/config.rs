@@ -37,6 +37,18 @@ pub enum BackendConfig {
         /// Holds the API token of the gate's own account, an editor of that project.
         token_file: PathBuf,
     },
+    /// Tasks in one project of a Vikunja server, over its v2 API.
+    Vikunja {
+        /// `https://…`, or `http://` on localhost.
+        base_url: String,
+        /// The project's numeric ID.
+        project: String,
+        /// Holds an API token (`tk_…`) of the gate's own account, a member of that project.
+        token_file: PathBuf,
+        /// The recipient's Vikunja username. Vikunja hides members' emails from non-admin
+        /// viewers, so the private config names the account delivery is proved against.
+        recipient_username: String,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]

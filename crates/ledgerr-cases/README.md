@@ -77,6 +77,51 @@ token_file = "/run/secrets/opentodo-token"
 
 `just cases-opentodo-test` runs the gate against a real server in a container. It needs Docker.
 
+## Vikunja
+
+Each ticket becomes a task in one project of a [Vikunja](https://vikunja.io) server, assigned to
+the recipient. Built on the v2 API.
+
+```toml
+[backend]
+kind = "vikunja"
+base_url = "https://tasks.example.com"    # or http on localhost
+project = "the project's numeric ID"
+token_file = "/run/secrets/vikunja-token"
+recipient_username = "the recipient's Vikunja username"
+```
+
+- The gate needs an account of its own: an API token (`tk_…`) with an `expires_at` — Vikunja
+  requires one — holding the `tasks` group (`read_one`, `read_all`, `create`, `delete`, `deleted`,
+  `deleted_delete`, `permanent`), `projects_users`/`projects_teams`/`projects_shares` (`read_all`)
+  and `other` (`user`).
+- **Only the recipient and that account may be in the project.** No other user, no team, no link
+  share. If anyone else is, or the recipient is not, the gate does not start. If that changes
+  later, new tickets wait. The recipient needs read & write on the project (Vikunja permission
+  `1`): deleting or finishing one's own tickets is part of the flow. The gate account owns the
+  project, or is a member with write.
+- Vikunja hides members' emails from non-admin viewers, and the gate's account stays a non-admin
+  on purpose: the private config names the recipient's email (`recipient`, which the gate stamps)
+  and their Vikunja **username** (`recipient_username`). Delivery is proved by the task's assignee
+  being exactly that verified member, and re-proved at every read-back.
+- **Vikunja has no server-side idempotency** (go-vikunja/vikunja#3391). Every ticket carries a
+  marker line `windyux-case-key:<key>` as its first description line; a retried create finds the
+  first task by that marker — trash included — and returns its ID. Two genuinely simultaneous
+  creates under one key can both file, and **one gate instance can race**: a
+  submission and the gate's background retry worker can reach create for the
+  same key at the same time. Mitigation is central, in windyux — not a
+  Vikunja-specific lock here; a rare duplicate orphan stays in Vikunja as a
+  recorded open risk, and no reconciliation engine is built for it. The
+  upstream issue stays open; a patch or fork is an option if experience
+  justifies it.
+- If the server is down, the gate starts and tickets wait.
+- A ticket that the recipient deletes moves to Vikunja's trash (kept 30 days). At its expiry the
+  gate purges it for good.
+- Backups of the Vikunja server are not purged.
+
+`just cases-vikunja-test` runs the gate against a real server in a container. It needs Docker, or
+Podman via `CASES_CONTAINER_RUNTIME=podman`.
+
 ## Another ticket system
 
 Implement `Backend`: `create`, `read` and `purge`. It needs a create that is safe to repeat under one key.
