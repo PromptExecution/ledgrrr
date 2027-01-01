@@ -71,9 +71,9 @@ fn external_tool_descriptors() -> Vec<Value> {
 
 // Public re-exports are always available (they're just constants).
 pub use crate::contract::{
-    AUDIT_TOOL, BUDGET_TOOL, DOCUMENTS_TOOL, EVIDENCE_TOOL, FOCUS_TOOL, GCP_BILLING_TOOL,
-    MANIFEST_TOOL, ONTOLOGY_TOOL, RECONCILIATION_TOOL, REVIEW_TOOL, SCHEMA_TOOL, SCOPE_TOOL,
-    TAX_TOOL, VALIDATE_PROCESS_TOOL, WORKFLOW_TOOL, XERO_TOOL,
+    AUDIT_TOOL, BUDGET_TOOL, DEPLOY_TOOL, DOCUMENTS_TOOL, EVIDENCE_TOOL, FOCUS_TOOL,
+    GCP_BILLING_TOOL, MANIFEST_TOOL, ONTOLOGY_TOOL, RECONCILIATION_TOOL, REVIEW_TOOL, SCHEMA_TOOL,
+    SCOPE_TOOL, TAX_TOOL, VALIDATE_PROCESS_TOOL, WORKFLOW_TOOL, XERO_TOOL,
 };
 
 // ── Default dispatch ──────────────────────────────────────────────────────────
@@ -643,6 +643,7 @@ const BUILTIN_TOOL_NAMES: &[&str] = &[
     BUDGET_TOOL,
     GCP_BILLING_TOOL,
     SCOPE_TOOL,
+    DEPLOY_TOOL,
     VALIDATE_PROCESS_TOOL,
 ];
 
@@ -664,6 +665,7 @@ fn builtin_tool_description(name: &str) -> &'static str {
         BUDGET_TOOL => "GPU-training cloud budget reconciliation: AWS, GCP, Azure, HuggingFace Jobs",
         GCP_BILLING_TOOL => "GCP BigQuery Billing Export (FOCUS-conformant) ingestion into ledgerr_focus::CostAndUsageRow",
         SCOPE_TOOL => "Runtime identity and scope-increase: whoami, request_increase (issue #226)",
+        DEPLOY_TOOL => "Deploy authorization + chain-of-trust recording (Phase 2): authorize / query_ledger — never executes cloud mutation",
         VALIDATE_PROCESS_TOOL => "SHACL validation of SysML-v2 process graphs against kr0ki process-model shapes",
         _ => "Ledgerr MCP tool",
     }

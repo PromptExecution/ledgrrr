@@ -41,6 +41,7 @@ pub const MANIFEST_TOOL: &str = "ledgerr_manifest";
 pub const BUDGET_TOOL: &str = "ledgerr_budget";
 pub const GCP_BILLING_TOOL: &str = "ledgerr_gcp_billing";
 pub const SCOPE_TOOL: &str = "ledgerr_scope";
+pub const DEPLOY_TOOL: &str = "ledgerr_deploy";
 pub const VALIDATE_PROCESS_TOOL: &str = "ledgerr_validate_process";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,10 +69,11 @@ pub const TOOL_REGISTRY: &[&str] = &[
     BUDGET_TOOL,
     GCP_BILLING_TOOL,
     SCOPE_TOOL,
+    DEPLOY_TOOL,
     VALIDATE_PROCESS_TOOL,
 ];
 
-pub const PUBLISHED_TOOLS: [ToolContractSpec; 16] = [
+pub const PUBLISHED_TOOLS: [ToolContractSpec; 17] = [
     ToolContractSpec {
         name: DOCUMENTS_TOOL,
         purpose: "document intake (PDF, image, CSV), tagging, filesystem metadata sync",
@@ -221,6 +223,11 @@ pub const PUBLISHED_TOOLS: [ToolContractSpec; 16] = [
         name: SCOPE_TOOL,
         purpose: "runtime identity and scope-increase — whoami / request_increase (issue #226)",
         actions: &["whoami", "request_increase"],
+    },
+    ToolContractSpec {
+        name: DEPLOY_TOOL,
+        purpose: "deploy authorization + chain-of-trust recording (Phase 2) — authorize / query_ledger; never executes cloud mutation",
+        actions: &["authorize", "query_ledger"],
     },
     ToolContractSpec {
         name: VALIDATE_PROCESS_TOOL,
@@ -1256,6 +1263,44 @@ pub fn tool_input_schema(name: &str) -> Value {
         SCHEMA_TOOL => root_schema_to_value(schema_for!(SchemaArgs)),
         BUDGET_TOOL => root_schema_to_value(schema_for!(BudgetArgs)),
         GCP_BILLING_TOOL => root_schema_to_value(schema_for!(GcpBillingArgs)),
+        // Phase 2 deploy surface — hand-rolled flat schema (no tagged enum,
+        // so no top-level oneOf: Claude API rejects composition keywords at
+        // root, see `flatten_tagged_oneof_for_claude` docs below).
+        DEPLOY_TOOL => json!({
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["authorize", "query_ledger"],
+                    "description": "authorize: evaluate + record a deploy authorization; query_ledger: read the chain-of-trust tail"
+                },
+                "actor": {
+                    "type": "string",
+                    "description": "agent_id of the deploy-authority bearer requesting authorization (authorize only; must match the caller identity). Wire field is 'actor', not 'bearer': the MCP scanner's key heuristic classifies 'bearer'-containing keys as credentials."
+                },
+                "domain": {
+                    "type": "string",
+                    "enum": ["bicep", "terraform"],
+                    "description": "closed domain enum (authorize only; must match the bearer's provisioned domain)"
+                },
+                "target": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "deploy target identifier (authorize only; presence-checked, never recorded in the ledger)"
+                },
+                "witness": {
+                    "type": "string",
+                    "description": "agent_id of the peer witness required for authorization (authorize only; must be a different agent in the same domain)"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "query_ledger only — number of recent records to return (default 20)"
+                }
+            }
+        }),
         _ => json!({ "type": "object" }),
     }
 }

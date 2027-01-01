@@ -17,6 +17,11 @@ fn main() {
     // future phases will retire the raw adapter in favor of actor dispatch.
     let _ = global_raw_service();
 
+    // Phase 2: deploy authority bootstrap — build the deploy state from env
+    // (domain registry + ledger) and apply operator-declared Admin-ring
+    // assignments to the AGT gateway. Fail-closed on malformed config.
+    bootstrap_deploy_authority();
+
     #[cfg(feature = "b00t")]
     initialize_providers();
 
@@ -27,6 +32,63 @@ fn main() {
     }
 
     serve(io::stdin().lock(), io::stdout());
+}
+
+/// Process-wide deploy state (registry + chain-of-trust ledger), built once
+/// from the environment. Mirrors the `global_gateway()` OnceLock pattern.
+fn global_deploy_state() -> &'static ledgerr_mcp::deploy_tool::DeployState {
+    static STATE: OnceLock<ledgerr_mcp::deploy_tool::DeployState> = OnceLock::new();
+    STATE.get_or_init(|| {
+        ledgerr_mcp::deploy_tool::DeployState::from_env()
+            .unwrap_or_else(|e| {
+                eprintln!("ledgerr_deploy state init failed: {e}");
+                std::process::exit(1);
+            })
+    })
+}
+
+/// Phase 2 deploy-authority bootstrap (runs for both stdio and http
+/// transports):
+///
+/// 1. Register every agent in `LEDGERR_DEPLOY_DOMAINS` with the AGT gateway
+///    (`register_agent` → `Ring::Standard` + lifecycle activation).
+/// 2. Promote each id in `LEDGERR_DEPLOY_ADMIN_AGENTS` to `Ring::Admin` via
+///    `promote_to_admin` — this is the operator-approval flow
+///    `capability_bridge::accept_capability_offer` defers to: the env var is
+///    set by the operator who has ALREADY approved out-of-band. Admin ids
+///    must be a subset of the domain registry (fail-closed otherwise).
+///
+/// Malformed config (bad domain roster, unknown admin id, persist failure)
+/// exits the process — a half-bootstrapped deploy authority is worse than
+/// none.
+fn bootstrap_deploy_authority() {
+    let state = global_deploy_state();
+    let gw = global_gateway();
+
+    for agent_id in state.registry.agent_ids() {
+        gw.register_agent(&agent_id);
+        tracing::info!(agent_id, "ledgerr_deploy: agent registered at Standard (domain registry)");
+    }
+
+    let Ok(admins_raw) = std::env::var("LEDGERR_DEPLOY_ADMIN_AGENTS") else {
+        return;
+    };
+    for agent_id in admins_raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if !state.registry.contains(agent_id) {
+            eprintln!(
+                "LEDGERR_DEPLOY_ADMIN_AGENTS: '{agent_id}' is not in LEDGERR_DEPLOY_DOMAINS — \
+                 admin agents must be provisioned in the domain registry"
+            );
+            std::process::exit(1);
+        }
+        match gw.promote_to_admin(agent_id) {
+            Ok(()) => tracing::info!(agent_id, "ledgerr_deploy: operator-promoted to Admin"),
+            Err(e) => {
+                eprintln!("promote_to_admin({agent_id}) failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 }
 
 /// HTTP transport: axum-based Streamable HTTP + SSE (issue #227).
@@ -61,16 +123,22 @@ fn serve_http() {
     let addr = format!("0.0.0.0:{port}");
 
     let (notify_tx, _) = broadcast::channel::<String>(64);
+    let gw_for_session = std::sync::Arc::clone(&http_gw);
     let app = build_http_app(
-        move |req, agent_id| {
-            // Issue #228: run the McpGateway gate before dispatch.
+        move |req, agent_id, session_token| {
+            // Issue #228: run the McpGateway gate before dispatch. The
+            // caller presents its session token (issued via POST /session)
+            // in `Authorization: Bearer <token>`; the gateway validates the
+            // token signature + agent binding before the request reaches
+            // dispatch.
             let tool_name = req
                 .get("params")
                 .and_then(|p| p.get("name"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let aid = agent_id.as_deref().unwrap_or("");
-            match http_gw.check_request(aid, tool_name, &req, "") {
+            let token = session_token.as_deref().unwrap_or("");
+            match http_gw.check_request(aid, tool_name, &req, token) {
                 HttpGatewayDecision::Allowed => {}
                 HttpGatewayDecision::RateLimited => return Some(json!({"error": "rate limited", "code": 429})),
                 HttpGatewayDecision::Denied { reason } => return Some(json!({"error": format!("gateway denied: {reason}"), "code": 403})),
@@ -79,6 +147,26 @@ fn serve_http() {
         },
         notify_tx,
     );
+
+    // Issue #228: POST /session — issue HTTP session tokens for agents.
+    // Restored on the axum transport: the original #228 wiring (PR #262)
+    // was lost when the tiny_http→axum merge (#264) was resolved, leaving
+    // check_request gated on a hardcoded empty token (every tools/call
+    // denied). The issuer delegates to LedgrrHttpGateway::issue_session.
+    let app = ledgerr_mcp::http_transport::with_session_route(app, move |body| {
+        let agent_id = body.get("agent_id").and_then(Value::as_str).unwrap_or("");
+        if agent_id.is_empty() {
+            return json!({"error": "agent_id required", "code": 400});
+        }
+        match gw_for_session.issue_session(agent_id) {
+            Ok(issued) => json!({
+                "token": issued.token,
+                "agent_id": issued.session.agent_id,
+                "expires_at_secs": issued.session.expires_at_secs,
+            }),
+            Err(e) => json!({"error": format!("session issuance failed: {e}"), "code": 500}),
+        }
+    });
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -200,12 +288,21 @@ fn global_gateway() -> &'static msft_agent_gov_ledgrrr::LedgrrAgtGateway {
 /// so calling it on every request would silently undo any later promotion
 /// (e.g. `promote_to_admin`). A process-local "seen" set makes onboarding a
 /// new caller idempotent without that clobbering risk.
+///
+/// Phase 2 addition: agents the deploy bootstrap already registered AND
+/// promoted (lifecycle entry present, `Ring::Admin`) are skipped entirely —
+/// `register_agent` would clobber their Admin assignment back to Standard on
+/// the first request. The lifecycle map is the gateway's authoritative
+/// "is this agent known" signal (both `register_agent` and
+/// `register_agent_at_ring` upsert it).
 fn auto_register_once(gw: &msft_agent_gov_ledgrrr::LedgrrAgtGateway, agent_id: &str) {
     static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     let seen = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
     let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
     if seen.insert(agent_id.to_string()) {
-        gw.register_agent(agent_id);
+        if gw.agent_lifecycle_state(agent_id).is_none() {
+            gw.register_agent(agent_id);
+        }
     }
 }
 
@@ -235,6 +332,12 @@ const AGT_GATED_TOOL_FAMILIES: &[&str] = &[
     // Scope increase (request_increase) can promote an agent to a higher ring —
     // must be AGT-gated so an unregistered Sandboxed agent cannot self-promote.
     mcp_adapter::SCOPE_TOOL,
+    // Phase 2 deploy authorization: Admin-ring capability (denied for
+    // Standard/Restricted by the `ledgerr-deploy-admin-only` YAML rule;
+    // Admin bypasses). Gating here means the #225 gate runs for the HTTP
+    // caller identity BEFORE dispatch; `deploy_tool::dispatch` additionally
+    // gates the bearer field itself (anti-spoofing + stdio parity).
+    mcp_adapter::DEPLOY_TOOL,
 ];
 
 /// Governance gate for `tools/call` (issue #225: "Wire
@@ -366,6 +469,19 @@ fn handle_request(request: Value, agent_id: Option<&str>) -> Option<Value> {
             }
 
             let result = match tool_name {
+                // Phase 2: ledgerr_deploy — deploy authorization +
+                // chain-of-trust recording. The #225 gate above already ran
+                // for the caller identity; the handler additionally gates
+                // the bearer field and enforces domain/witness policy.
+                mcp_adapter::DEPLOY_TOOL => {
+                    let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+                    ledgerr_mcp::deploy_tool::dispatch(
+                        agent_id,
+                        &arguments,
+                        global_gateway(),
+                        global_deploy_state(),
+                    )
+                }
                 mcp_adapter::DOCUMENTS_TOOL => {
                     let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
                     mcp_adapter::handle_documents_tool(global_raw_service(), &arguments)

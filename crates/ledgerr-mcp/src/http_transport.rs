@@ -5,9 +5,15 @@
 /// function as the dispatch callback; tests inject a lightweight stub.
 ///
 /// Routes:
-/// - `GET  /health` — liveness probe (no auth, no state)
-/// - `POST /`       — JSON-RPC dispatch; response is `application/json`
-/// - `GET  /sse`    — SSE stream; receives `notifications/tools/list_changed`
+/// - `GET  /health`  — liveness probe (no auth, no state)
+/// - `POST /session` — issue an HTTP session token for an agent (only when
+///   the router is built with [`with_session_route`]; issue #228)
+/// - `POST /`        — JSON-RPC dispatch; response is `application/json`.
+///   Caller identity: `X-Agent-Id` header. Session auth: `Authorization:
+///   Bearer <token>` header (token from `POST /session`) — the token is
+///   handed to the dispatch callback and gated by the server binary's
+///   McpGateway (issue #228).
+/// - `GET  /sse`     — SSE stream; receives `notifications/tools/list_changed`
 ///                    pushed when a POST / response carries the `_list_changed`
 ///                    sentinel (issue #226/#227)
 use std::sync::Arc;
@@ -31,7 +37,10 @@ use tokio_stream::wrappers::BroadcastStream;
 ///
 /// `dispatch` is the synchronous JSON-RPC handler; it is called via
 /// `spawn_blocking` so it never blocks the tokio runtime.  Parameters:
-/// `(request_body: Value, agent_id: Option<String>) -> Option<Value>`.
+/// `(request_body: Value, agent_id: Option<String>, session_token: Option<String>)
+/// -> Option<Value>`. `agent_id` comes from the `X-Agent-Id` header;
+/// `session_token` from an `Authorization: Bearer <token>` header (issue
+/// #228) — the handler decides whether to gate on it.
 ///
 /// `notify_tx` is the broadcast sender for SSE events.  Pass a fresh
 /// `broadcast::channel(64).0` from the server binary; tests create their own.
@@ -40,7 +49,7 @@ pub fn build_http_app<F>(
     notify_tx: broadcast::Sender<String>,
 ) -> Router
 where
-    F: Fn(Value, Option<String>) -> Option<Value> + Send + Sync + Clone + 'static,
+    F: Fn(Value, Option<String>, Option<String>) -> Option<Value> + Send + Sync + Clone + 'static,
 {
     let dispatch = Arc::new(dispatch);
 
@@ -70,6 +79,7 @@ where
                     let tx = tx.clone();
                     async move {
                         let agent_id = agent_id_from_headers(&headers);
+                        let session_token = bearer_token_from_headers(&headers);
                         let parsed = match serde_json::from_str::<Value>(&body) {
                             Ok(v) => v,
                             Err(e) => {
@@ -83,7 +93,7 @@ where
 
                         // Run the synchronous dispatcher off the tokio thread pool.
                         let result = tokio::task::spawn_blocking(move || {
-                            dispatch(parsed, agent_id)
+                            dispatch(parsed, agent_id, session_token)
                         })
                         .await
                         .unwrap_or(None);
@@ -132,6 +142,51 @@ pub fn agent_id_from_headers(headers: &HeaderMap) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+/// Extract an `Authorization: Bearer <token>` session token (issue #228).
+/// Absent or non-Bearer scheme → `None`. The token itself is never logged;
+/// it is handed to the dispatch callback for gateway validation.
+pub fn bearer_token_from_headers(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// Add the `POST /session` token-issuance route (issue #228).
+///
+/// `issue_session` receives the raw JSON request body (expected shape:
+/// `{"agent_id": "<id>"}`) and returns the JSON response (on success:
+/// `{"token": "...", "agent_id": "...", "expires_at_secs": N}`; on failure:
+/// an `{"error": "..."}` body). The server binary supplies the real
+/// `LedgrrHttpGateway::issue_session` behind this closure; tests and
+/// auth-less builds simply don't add the route.
+pub fn with_session_route<I>(app: Router, issue_session: I) -> Router
+where
+    I: Fn(Value) -> Value + Send + Sync + Clone + 'static,
+{
+    app.route(
+        "/session",
+        post(move |body: String| {
+            let issue_session = issue_session.clone();
+            async move {
+                let parsed = serde_json::from_str::<Value>(&body)
+                    .unwrap_or_else(|_| json!({ "agent_id": "" }));
+                let response = issue_session(parsed);
+                let body_str = serde_json::to_string(&response).unwrap_or_default();
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body_str))
+                    .unwrap()
+                    .into_response()
+            }
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,7 +195,11 @@ mod tests {
     use tower::ServiceExt;
 
     /// Minimal stub handler for transport-layer tests.
-    fn stub_dispatch(req: Value, _agent_id: Option<String>) -> Option<Value> {
+    fn stub_dispatch(
+        req: Value,
+        _agent_id: Option<String>,
+        _session_token: Option<String>,
+    ) -> Option<Value> {
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
         let id = req.get("id").cloned().unwrap_or(Value::Null);
         match method {
@@ -346,5 +405,99 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn bearer_token_from_headers_extracts_bearer_scheme() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(bearer_token_from_headers(&headers), None);
+
+        headers.insert("authorization", "Bearer abc.def".parse().unwrap());
+        assert_eq!(
+            bearer_token_from_headers(&headers),
+            Some("abc.def".to_string())
+        );
+
+        // Non-Bearer schemes and empty tokens are not extracted.
+        headers.insert("authorization", "Basic abc".parse().unwrap());
+        assert_eq!(bearer_token_from_headers(&headers), None);
+        headers.insert("authorization", "Bearer ".parse().unwrap());
+        assert_eq!(bearer_token_from_headers(&headers), None);
+    }
+
+    #[tokio::test]
+    async fn session_route_issues_token_via_issuer_closure() {
+        let (tx, _) = broadcast::channel::<String>(16);
+        let app = with_session_route(
+            build_http_app(stub_dispatch, tx),
+            |body: Value| {
+                let agent_id = body.get("agent_id").and_then(Value::as_str).unwrap_or("");
+                if agent_id.is_empty() {
+                    json!({ "error": "agent_id required" })
+                } else {
+                    json!({ "token": format!("tok-for-{agent_id}"), "agent_id": agent_id })
+                }
+            },
+        );
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/session")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_string(&json!({ "agent_id": "bicep-ops-mate" })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["token"].as_str(), Some("tok-for-bicep-ops-mate"));
+        assert_eq!(parsed["agent_id"].as_str(), Some("bicep-ops-mate"));
+    }
+
+    #[tokio::test]
+    async fn dispatch_receives_session_token_from_authorization_header() {
+        // Capture what the dispatch callback receives for the session token.
+        let captured: Arc<std::sync::Mutex<Option<Option<String>>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let captured_inner = Arc::clone(&captured);
+        let dispatch = move |req: Value,
+                             _agent_id: Option<String>,
+                             session_token: Option<String>| {
+            *captured_inner.lock().unwrap() = Some(session_token);
+            stub_dispatch(req, None, None)
+        };
+        let (tx, _) = broadcast::channel::<String>(16);
+        let app = build_http_app(dispatch, tx);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer sess-token-123")
+                    .body(Body::from(
+                        serde_json::to_string(&json!({
+                            "jsonrpc": "2.0", "id": 1, "method": "tools/list"
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            *captured.lock().unwrap(),
+            Some(Some("sess-token-123".to_string()))
+        );
     }
 }
