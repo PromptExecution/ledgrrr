@@ -4,6 +4,7 @@
 //!
 //! | Offer content                               | Derived ring      | Notes                                      |
 //! |---------------------------------------------|-------------------|--------------------------------------------|
+//! | `name` is `ledgerr_deploy` or `ledgerr_deploy.*` | `Ring::Admin` | Phase 2 deploy authorization — operator-approved; same pending-operator flow as the commit cap. |
 //! | `name` contains `ledgerr_reconciliation.commit` | `Ring::Admin`  | Returned as `Ring::Standard`; caller MUST invoke `gw.promote_to_admin()` after operator approval. |
 //! | `name` starts with `ledgerr_` (non-commit)  | `Ring::Standard`  | Write-capable ledgerr operation.           |
 //! | Everything else                             | `Ring::Restricted`| Read-only or unknown capability.           |
@@ -29,6 +30,7 @@ use crate::{AgtError, LedgrrAgtGateway};
 /// Derive the appropriate `Ring` for the given `CapabilityOffer`.
 ///
 /// Inspects `offer.name` according to the ledgerr cap naming convention:
+/// - `ledgerr_deploy` / `ledgerr_deploy.*` → would require `Ring::Admin` (operator must confirm)
 /// - `ledgerr_reconciliation.commit` → would require `Ring::Admin` (operator must confirm)
 /// - `ledgerr_*` (any other ledgerr cap) → `Ring::Standard`
 /// - anything else → `Ring::Restricted`
@@ -37,7 +39,12 @@ use crate::{AgtError, LedgrrAgtGateway};
 /// unregistered agents.
 pub fn ring_for_offer(offer: &CapabilityOffer) -> Ring {
     let name = offer.name.as_str();
-    if name.contains("ledgerr_reconciliation.commit") {
+    if name == "ledgerr_deploy" || name.starts_with("ledgerr_deploy.") {
+        // Phase 2 deploy authorization is an Admin capability: the derived
+        // ring is Admin, but `accept_capability_offer` must NOT auto-assign
+        // it — same operator-confirmation flow as the commit cap.
+        Ring::Admin
+    } else if name.contains("ledgerr_reconciliation.commit") {
         // Admin requires operator confirmation — the derived ring is Admin
         // but `accept_capability_offer` must NOT auto-assign it.
         Ring::Admin
@@ -93,8 +100,8 @@ pub fn accept_capability_offer(
         Ring::Admin => {
             tracing::info!(
                 agent_id,
-                "CapabilityBridge: commit cap detected — registering at Standard, \
-                 operator promotion required before Admin access is granted"
+                "CapabilityBridge: admin-intent cap (commit/deploy) detected — registering at \
+                 Standard, operator promotion required before Admin access is granted"
             );
             gw.register_agent(agent_id);
             Ok(Ring::Standard)
@@ -184,6 +191,38 @@ mod tests {
     #[test]
     fn offer_with_write_caps_maps_to_standard() {
         let offer = make_offer("ledgerr_transactions.classify");
+        assert_eq!(ring_for_offer(&offer), Ring::Standard);
+    }
+
+    /// Phase 2 — `ledgerr_deploy` cap derives Admin *intent*, and
+    /// `accept_capability_offer` must NOT auto-assign Admin (operator must
+    /// promote out-of-band), mirroring the commit-cap flow.
+    #[test]
+    fn offer_with_deploy_cap_maps_to_admin_pending_operator() {
+        for name in ["ledgerr_deploy", "ledgerr_deploy.authorize", "ledgerr_deploy.query_ledger"] {
+            let offer = make_offer(name);
+            assert_eq!(
+                ring_for_offer(&offer),
+                Ring::Admin,
+                "{name} should derive Ring::Admin intent"
+            );
+
+            let gw = make_gateway();
+            let assigned =
+                accept_capability_offer(&gw, &offer).expect("accept must not error on a valid offer");
+            assert_eq!(
+                assigned,
+                Ring::Standard,
+                "{name}: accept must return Standard — operator confirmation required"
+            );
+        }
+    }
+
+    /// A near-miss name (`ledgerr_deployer`, `xledgerr_deploy`) must NOT
+    /// derive Admin — the mapping is exact-prefix, not substring.
+    #[test]
+    fn offer_with_deploy_lookalike_does_not_map_to_admin() {
+        let offer = make_offer("ledgerr_deployer_helper");
         assert_eq!(ring_for_offer(&offer), Ring::Standard);
     }
 

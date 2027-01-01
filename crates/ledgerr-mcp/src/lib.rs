@@ -32,6 +32,7 @@ pub mod capital_loss;
 pub mod contract;
 pub mod coverage;
 pub mod crypto;
+pub mod deploy_tool;
 pub mod events;
 pub mod fbar;
 pub mod feie;

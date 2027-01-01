@@ -25,6 +25,12 @@ pub const PUBLISHED_TOOL_NAMES: &[&str] = &[
     "ledgerr_gcp_billing",
     "ledgerr_budget",
     "ledgerr_scope",
+    // Phase 2 — deploy authorization + chain-of-trust recording. Admin-ring
+    // capability (see `capability_bridge::ring_for_offer` and the
+    // `ledgerr-deploy-admin-only` deny rule below): only `Ring::Admin` agents
+    // pass `check_tool_call` for this family; Standard/Restricted are denied
+    // by the YAML policy because they do not get the Admin bypass.
+    "ledgerr_deploy",
 ];
 
 /// Capabilities advertised in the DID document for this agent.
@@ -41,6 +47,7 @@ pub const LEDGERR_CAPABILITIES: &[&str] = &[
     "ledgerr_gcp_billing.query_last_run",
     "ledgerr_gcp_billing.dry_run_map_row",
     "ledgerr_budget.reconcile",
+    "ledgerr_deploy.*",
 ];
 
 /// YAML policy applied to every `AgentMeshClient` created by this crate.
@@ -50,10 +57,11 @@ pub const LEDGERR_CAPABILITIES: &[&str] = &[
 ///
 /// Rules evaluated in priority order (highest first):
 /// 1. Block shell/system access (priority 100)
-/// 2. Require approval for commit/reverse operations (priority 90)
-/// 3. Rate-limit ingest operations to 120/min (priority 80)
-/// 4. Rate-limit Xero to 30/min (priority 75)
-/// 5. Allow all read + safe write operations (priority 50)
+/// 2. Admin-only deploy authorization (priority 95)
+/// 3. Require approval for commit/reverse operations (priority 90)
+/// 4. Rate-limit ingest operations to 120/min (priority 80)
+/// 5. Rate-limit Xero to 30/min (priority 75)
+/// 6. Allow all read + safe write operations (priority 50)
 pub const LEDGERR_POLICY_YAML: &str = r#"
 version: "1.0"
 agent: ledgerr-mcp-server
@@ -65,6 +73,19 @@ policies:
       - "shell:*"
       - "system:*"
       - "os:*"
+
+  # Phase 2 — `ledgerr_deploy` is an Admin-ring capability (see
+  # capability_bridge::ring_for_offer). `check_tool_call` bypasses this YAML
+  # entirely for Ring::Admin agents, so this rule only bites Standard /
+  # Restricted callers: they are denied instead of falling through to
+  # allow-all-ledgerr-ops (the engine's default for unmatched actions is
+  # Allow). MUST stay above allow-all-ledgerr-ops in list order — the engine
+  # evaluates rules in declaration order, not priority order.
+  - name: ledgerr-deploy-admin-only
+    type: capability
+    priority: 95
+    denied_actions:
+      - "ledgerr_deploy.*"
 
   - name: commit-approval-gate
     type: approval

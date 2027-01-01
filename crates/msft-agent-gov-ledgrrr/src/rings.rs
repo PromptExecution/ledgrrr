@@ -43,6 +43,10 @@ fn admin_action_patterns() -> Vec<String> {
         "ledgerr_gcp_billing.*".to_string(),
         "ledgerr_budget.*".to_string(),
         "ledgerr_scope.*".to_string(),
+        // Phase 2 — deploy authorization is Admin-only. The call-time deny
+        // for non-Admin rings lives in policy.rs's `ledgerr-deploy-admin-only`
+        // YAML rule; this pattern drives tools/list visibility (Admin only).
+        "ledgerr_deploy.*".to_string(),
     ]
 }
 
@@ -260,14 +264,28 @@ mod tests {
         // are CORE (outside the ring model).
         assert_eq!(
             families.len(),
-            13,
-            "expected all 13 ring-gated families: {families:?}"
+            14,
+            "expected all 14 ring-gated families: {families:?}"
         );
         assert!(families.contains("ledgerr_reconciliation"));
         assert!(families.contains("ledgerr_xero"));
         assert!(families.contains("ledgerr_gcp_billing"));
         assert!(families.contains("ledgerr_budget"));
         assert!(families.contains("ledgerr_scope"));
+        assert!(families.contains("ledgerr_deploy"));
+    }
+
+    /// Phase 2 — `ledgerr_deploy` is visible to Admin only; no lower ring
+    /// may see it in `tools/list` (call-time deny lives in policy.rs).
+    #[test]
+    fn deploy_family_is_admin_only() {
+        for ring in [Ring::Standard, Ring::Restricted, Ring::Sandboxed] {
+            assert!(
+                !ring_visible_tool_families(ring).contains("ledgerr_deploy"),
+                "{ring:?} must not see ledgerr_deploy"
+            );
+        }
+        assert!(ring_visible_tool_families(Ring::Admin).contains("ledgerr_deploy"));
     }
 
     #[test]
