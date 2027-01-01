@@ -15,7 +15,7 @@
 //!
 //! `get_evidence_dashboard` is a Tauri-state-bound read (it lives on
 //! `AppState.evidence`) and is dispatched by the caller in
-//! `bin/tauri/commands.rs`, not here — see `is_allowlisted` for why it still
+//! `host_tauri/commands.rs`, not here — see `is_allowlisted` for why it still
 //! counts as allowlisted.
 
 use std::sync::OnceLock;
@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use crate::agent_runtime::ModelToolSpec;
 
 /// Tool name for the Tauri-state-bound evidence dashboard read. Dispatched by
-/// `bin/tauri/commands.rs` (needs `AppState`), not by [`dispatch_mcp_tool`].
+/// `host_tauri/commands.rs` (needs `AppState`), not by [`dispatch_mcp_tool`].
 pub const GET_EVIDENCE_DASHBOARD: &str = "get_evidence_dashboard";
 
 /// Every tool name the chat loop is allowed to call — read-only lookups plus
@@ -245,7 +245,7 @@ pub fn tool_specs() -> Vec<ModelToolSpec> {
 /// this so a rejection can be logged/surfaced distinctly if desired.
 ///
 /// `get_evidence_dashboard` is not handled here — see the module doc and
-/// `bin/tauri/commands.rs`.
+/// `host_tauri/commands.rs`.
 pub fn dispatch_mcp_tool(name: &str, arguments: &Value) -> Value {
     if !is_allowlisted(name) {
         return json!({

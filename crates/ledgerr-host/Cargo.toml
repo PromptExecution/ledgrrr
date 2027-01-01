@@ -5,9 +5,11 @@ edition.workspace = true
 license.workspace = true
 default-run = "host-tauri"
 
+# Not under src/bin: the Tauri bundler packages every entry there as an executable,
+# including folders cargo builds no binary from, and the MSI link then fails.
 [[bin]]
 name = "host-tauri"
-path = "src/bin/tauri/main.rs"
+path = "src/host_tauri/main.rs"
 
 [features]
 local-llm = [
