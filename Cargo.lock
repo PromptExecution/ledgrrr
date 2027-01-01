@@ -5488,6 +5488,7 @@ dependencies = [
  "rmcp 0.1.5",
  "rust_decimal",
  "rust_xlsxwriter",
+ "rustls",
  "schemars 0.8.22",
  "semver",
  "serde",
@@ -5497,10 +5498,13 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
  "tokio-stream",
  "tower 0.5.3",
  "tracing",
  "ufo-types",
+ "webpki-roots 0.26.11",
  "winreg 0.52.0",
 ]
 

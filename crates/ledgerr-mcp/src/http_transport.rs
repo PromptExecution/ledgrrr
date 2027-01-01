@@ -7,7 +7,11 @@
 /// Routes:
 /// - `GET  /health`  — liveness probe (no auth, no state)
 /// - `POST /session` — issue an HTTP session token for an agent (only when
-///   the router is built with [`with_session_route`]; issue #228)
+///   the router is built with [`with_session_route`]; issue #228). Issuance
+///   is gated behind the operator credential (`LEDGERR_MCP_ISSUE_TOKEN`) —
+///   see [`gated_issue_session`]: unset credential → issuance disabled
+///   (fail-closed); set → callers must present it as
+///   `Authorization: Bearer <token>`.
 /// - `POST /`        — JSON-RPC dispatch; response is `application/json`.
 ///   Caller identity: `X-Agent-Id` header. Session auth: `Authorization:
 ///   Bearer <token>` header (token from `POST /session`) — the token is
@@ -158,23 +162,24 @@ pub fn bearer_token_from_headers(headers: &HeaderMap) -> Option<String> {
 /// Add the `POST /session` token-issuance route (issue #228).
 ///
 /// `issue_session` receives the raw JSON request body (expected shape:
-/// `{"agent_id": "<id>"}`) and returns the JSON response (on success:
-/// `{"token": "...", "agent_id": "...", "expires_at_secs": N}`; on failure:
-/// an `{"error": "..."}` body). The server binary supplies the real
-/// `LedgrrHttpGateway::issue_session` behind this closure; tests and
-/// auth-less builds simply don't add the route.
+/// `{"agent_id": "<id>"}`) plus the request headers, and returns the JSON
+/// response (on success: `{"token": "...", "agent_id": "...",
+/// "expires_at_secs": N}`; on failure: an `{"error": "..."}` body). The
+/// server binary supplies [`gated_issue_session`] wrapping the real
+/// `LedgrrHttpGateway::issue_session`; tests and auth-less builds simply
+/// don't add the route.
 pub fn with_session_route<I>(app: Router, issue_session: I) -> Router
 where
-    I: Fn(Value) -> Value + Send + Sync + Clone + 'static,
+    I: Fn(Value, HeaderMap) -> Value + Send + Sync + Clone + 'static,
 {
     app.route(
         "/session",
-        post(move |body: String| {
+        post(move |headers: HeaderMap, body: String| {
             let issue_session = issue_session.clone();
             async move {
                 let parsed = serde_json::from_str::<Value>(&body)
                     .unwrap_or_else(|_| json!({ "agent_id": "" }));
-                let response = issue_session(parsed);
+                let response = issue_session(parsed, headers);
                 let body_str = serde_json::to_string(&response).unwrap_or_default();
                 Response::builder()
                     .status(StatusCode::OK)
@@ -185,6 +190,69 @@ where
             }
         }),
     )
+}
+
+/// Constant-time comparison of two byte strings (XOR accumulation, no early
+/// exit on the first differing byte). The length check is not constant-time
+/// and leaks only the length — token length is not secret.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut acc = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        acc |= x ^ y;
+    }
+    acc == 0
+}
+
+/// Does the request carry `Authorization: Bearer <expected>` (constant-time
+/// compare)? Absent / wrong scheme / wrong token → `false`.
+pub fn operator_bearer_matches(headers: &HeaderMap, expected: &str) -> bool {
+    match bearer_token_from_headers(headers) {
+        Some(presented) => constant_time_eq(presented.as_bytes(), expected.as_bytes()),
+        None => false,
+    }
+}
+
+/// Wrap the raw session issuer with the operator-credential gate (b00t task
+/// #4 — "gate POST /session token issuance"). The gateway's internal
+/// `issue_session` hands a token to ANY presented `agent_id`; that is fine
+/// LAN-bound behind this route, but the route must not be an open token
+/// fountain before wider exposure.
+///
+/// `operator_token` is the operator credential (`LEDGERR_MCP_ISSUE_TOKEN`,
+/// read once at host startup):
+///
+/// - `None` → issuance DISABLED, fail-closed: every request gets an
+///   `{"error": ..., "code": 403}` body; no token is ever issued.
+/// - `Some(expected)` → the request must carry
+///   `Authorization: Bearer <expected>` (constant-time); otherwise denied.
+///
+/// Only when the gate passes does `inner` (the real issuer) run.
+pub fn gated_issue_session<I>(
+    operator_token: Option<String>,
+    inner: I,
+) -> impl Fn(Value, HeaderMap) -> Value + Clone + Send + Sync + 'static
+where
+    I: Fn(Value) -> Value + Clone + Send + Sync + 'static,
+{
+    move |body: Value, headers: HeaderMap| match &operator_token {
+        None => json!({
+            "error": "session issuance disabled: operator credential (LEDGERR_MCP_ISSUE_TOKEN) not configured",
+            "code": 403,
+        }),
+        Some(expected) => {
+            if operator_bearer_matches(&headers, expected) {
+                inner(body)
+            } else {
+                json!({
+                    "error": "session issuance requires the operator credential (Authorization: Bearer <LEDGERR_MCP_ISSUE_TOKEN>)",
+                    "code": 403,
+                })
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -426,26 +494,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_route_issues_token_via_issuer_closure() {
+    async fn session_route_issues_token_via_gated_issuer() {
         let (tx, _) = broadcast::channel::<String>(16);
         let app = with_session_route(
             build_http_app(stub_dispatch, tx),
-            |body: Value| {
-                let agent_id = body.get("agent_id").and_then(Value::as_str).unwrap_or("");
-                if agent_id.is_empty() {
-                    json!({ "error": "agent_id required" })
-                } else {
-                    json!({ "token": format!("tok-for-{agent_id}"), "agent_id": agent_id })
-                }
-            },
+            gated_issue_session(
+                Some("operator-token".to_string()),
+                |body: Value| {
+                    let agent_id = body.get("agent_id").and_then(Value::as_str).unwrap_or("");
+                    if agent_id.is_empty() {
+                        json!({ "error": "agent_id required" })
+                    } else {
+                        json!({ "token": format!("tok-for-{agent_id}"), "agent_id": agent_id })
+                    }
+                },
+            ),
         );
 
+        // Correct operator credential → token issued.
         let response = app
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri("/session")
                     .header("content-type", "application/json")
+                    .header("authorization", "Bearer operator-token")
                     .body(Body::from(
                         serde_json::to_string(&json!({ "agent_id": "bicep-ops-mate" })).unwrap(),
                     ))
@@ -460,6 +533,132 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed["token"].as_str(), Some("tok-for-bicep-ops-mate"));
         assert_eq!(parsed["agent_id"].as_str(), Some("bicep-ops-mate"));
+    }
+
+    #[tokio::test]
+    async fn session_route_denied_without_operator_credential() {
+        // Gate configured, request carries no Authorization header → no token.
+        let (tx, _) = broadcast::channel::<String>(16);
+        let app = with_session_route(
+            build_http_app(stub_dispatch, tx),
+            gated_issue_session(
+                Some("operator-token".to_string()),
+                |body: Value| {
+                    json!({ "token": "must-not-be-reached", "agent_id": body.get("agent_id") })
+                },
+            ),
+        );
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/session")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_string(&json!({ "agent_id": "bicep-ops-mate" })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            parsed.get("token").is_none(),
+            "no token without operator credential: {parsed}"
+        );
+        assert_eq!(parsed["code"].as_i64(), Some(403));
+    }
+
+    #[tokio::test]
+    async fn session_route_denied_with_wrong_operator_credential() {
+        let (tx, _) = broadcast::channel::<String>(16);
+        let app = with_session_route(
+            build_http_app(stub_dispatch, tx),
+            gated_issue_session(
+                Some("operator-token".to_string()),
+                |body: Value| {
+                    json!({ "token": "must-not-be-reached", "agent_id": body.get("agent_id") })
+                },
+            ),
+        );
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/session")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer wrong-token")
+                    .body(Body::from(
+                        serde_json::to_string(&json!({ "agent_id": "bicep-ops-mate" })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            parsed.get("token").is_none(),
+            "no token with wrong credential: {parsed}"
+        );
+        assert_eq!(parsed["code"].as_i64(), Some(403));
+    }
+
+    #[tokio::test]
+    async fn session_route_disabled_when_operator_credential_unset() {
+        // Fail-closed default: no operator credential configured → issuance
+        // disabled even for a valid agent_id (b00t task #4).
+        let (tx, _) = broadcast::channel::<String>(16);
+        let app = with_session_route(
+            build_http_app(stub_dispatch, tx),
+            gated_issue_session(
+                None,
+                |body: Value| json!({ "token": "must-not-be-reached", "agent_id": body.get("agent_id") }),
+            ),
+        );
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/session")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer operator-token")
+                    .body(Body::from(
+                        serde_json::to_string(&json!({ "agent_id": "bicep-ops-mate" })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            parsed.get("token").is_none(),
+            "issuance disabled must never issue: {parsed}"
+        );
+        assert_eq!(parsed["code"].as_i64(), Some(403));
+    }
+
+    #[test]
+    fn operator_bearer_matches_is_exact_and_scheme_aware() {
+        let mut headers = HeaderMap::new();
+        assert!(!operator_bearer_matches(&headers, "secret"));
+        headers.insert("authorization", "Bearer secret".parse().unwrap());
+        assert!(operator_bearer_matches(&headers, "secret"));
+        assert!(!operator_bearer_matches(&headers, "secreT"));
+        assert!(!operator_bearer_matches(&headers, "secret2"));
+        assert!(!operator_bearer_matches(&headers, ""));
+        // Wrong scheme does not count.
+        let mut basic = HeaderMap::new();
+        basic.insert("authorization", "Basic secret".parse().unwrap());
+        assert!(!operator_bearer_matches(&basic, "secret"));
     }
 
     #[tokio::test]

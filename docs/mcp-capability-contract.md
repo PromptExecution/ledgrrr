@@ -25,7 +25,7 @@ The default catalog is intentionally small: 17 top-level `ledgerr_*` tools. Each
 | `ledgerr_budget` | GPU-training cloud budget reconciliation across AWS, GCP, Azure, and HuggingFace Jobs | `reconcile` |
 | `ledgerr_gcp_billing` | GCP BigQuery Billing Export (FOCUS-conformant) ingestion into ledgerr_focus::CostAndUsageRow | `ingest_since`, `query_last_run`, `dry_run_map_row` |
 | `ledgerr_scope` | runtime identity and scope-increase — whoami / request_increase (issue #226) | `whoami`, `request_increase` |
-| `ledgerr_deploy` | deploy authorization + chain-of-trust recording (Phase 2) — authorize / query_ledger; never executes cloud mutation | `authorize`, `query_ledger` |
+| `ledgerr_deploy` | deploy authorization + chain-of-trust recording + gated self-execution (sprint 2) — authorize / query_ledger / execute; execute runs operator-provisioned plans under owner grant + recorded authorization + peer witness | `authorize`, `query_ledger`, `execute` |
 | `ledgerr_validate_process` | SHACL validation of SysML-v2 process graphs against kr0ki process-model shapes (ledgrrr#255) | `validate` |
 
 The concrete parser, action enums, field aliases, and JSON Schemas all live in [crates/ledgerr-mcp/src/contract.rs](../crates/ledgerr-mcp/src/contract.rs).
