@@ -153,20 +153,37 @@ fn serve_http() {
     // was lost when the tiny_http→axum merge (#264) was resolved, leaving
     // check_request gated on a hardcoded empty token (every tools/call
     // denied). The issuer delegates to LedgrrHttpGateway::issue_session.
-    let app = ledgerr_mcp::http_transport::with_session_route(app, move |body| {
-        let agent_id = body.get("agent_id").and_then(Value::as_str).unwrap_or("");
-        if agent_id.is_empty() {
-            return json!({"error": "agent_id required", "code": 400});
-        }
-        match gw_for_session.issue_session(agent_id) {
-            Ok(issued) => json!({
-                "token": issued.token,
-                "agent_id": issued.session.agent_id,
-                "expires_at_secs": issued.session.expires_at_secs,
-            }),
-            Err(e) => json!({"error": format!("session issuance failed: {e}"), "code": 500}),
-        }
-    });
+    //
+    // b00t task #4 (deploy-authority sprint 2): issuance is gated behind the
+    // operator credential LEDGERR_MCP_ISSUE_TOKEN, read once at startup.
+    // Unset → issuance DISABLED (fail-closed); set → callers must present it
+    // as `Authorization: Bearer <token>` (constant-time compare).
+    let issue_credential = std::env::var("LEDGERR_MCP_ISSUE_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    if issue_credential.is_none() {
+        tracing::warn!(
+            "LEDGERR_MCP_ISSUE_TOKEN unset: POST /session token issuance is DISABLED (fail-closed)"
+        );
+    }
+    let app = ledgerr_mcp::http_transport::with_session_route(
+        app,
+        ledgerr_mcp::http_transport::gated_issue_session(issue_credential, move |body| {
+            let agent_id = body.get("agent_id").and_then(Value::as_str).unwrap_or("");
+            if agent_id.is_empty() {
+                return json!({"error": "agent_id required", "code": 400});
+            }
+            match gw_for_session.issue_session(agent_id) {
+                Ok(issued) => json!({
+                    "token": issued.token,
+                    "agent_id": issued.session.agent_id,
+                    "expires_at_secs": issued.session.expires_at_secs,
+                }),
+                Err(e) => json!({"error": format!("session issuance failed: {e}"), "code": 500}),
+            }
+        }),
+    );
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

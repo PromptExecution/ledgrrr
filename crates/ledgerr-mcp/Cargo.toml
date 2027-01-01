@@ -39,6 +39,14 @@ shellexpand = "3.1.0"
 # scratch current-thread runtime — see mcp_adapter::handle_budget_tool.
 tokio = { workspace = true }
 
+# Deploy ledger durable store (b00t task #2 — owner direction: Neon/Postgres).
+# Same stack as ledgerr-cases' PostgresStore: rustls (no OpenSSL in the
+# container), tokio-postgres driven from a runtime the store owns.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-postgres = "0.7"
+tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
+webpki-roots = "0.26"
+
 # plugin_info — always available (cross-platform system metadata)
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 lazily = { workspace = true }

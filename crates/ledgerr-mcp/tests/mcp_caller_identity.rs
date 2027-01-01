@@ -280,6 +280,10 @@ mod http_e2e {
             let child = Command::new(server_bin)
                 .env("LEDGERR_MCP_MANIFEST", common::stdio_test_manifest(label))
                 .env("LEDGERR_MCP_TRANSPORT", "http")
+                // b00t task #4: /session issuance is gated behind the
+                // operator credential; the e2e harness plays the operator
+                // (the credential is test infrastructure, not a secret).
+                .env("LEDGERR_MCP_ISSUE_TOKEN", "e2e-issue-credential")
                 .env("PORT", port.to_string())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -318,8 +322,9 @@ mod http_e2e {
         }
 
         /// Issue a session token for `agent_id` via `POST /session` (issue
-        /// #228). Panics if issuance fails — every tools/call below depends
-        /// on it, so a failure here is the thing under test.
+        /// #228). Presents the operator credential (`LEDGERR_MCP_ISSUE_TOKEN`,
+        /// b00t task #4 gate). Panics if issuance fails — every tools/call
+        /// below depends on it, so a failure here is the thing under test.
         fn issue_token(&self, agent_id: &str) -> String {
             let body = serde_json::to_vec(&json!({ "agent_id": agent_id }))
                 .expect("serialize session request");
@@ -327,7 +332,13 @@ mod http_e2e {
                 self.port,
                 "POST",
                 "/session",
-                &[("Content-Type".to_string(), "application/json".to_string())],
+                &[
+                    ("Content-Type".to_string(), "application/json".to_string()),
+                    (
+                        "Authorization".to_string(),
+                        "Bearer e2e-issue-credential".to_string(),
+                    ),
+                ],
                 Some(&body),
             )
             .expect("session response");

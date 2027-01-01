@@ -113,12 +113,15 @@ fn gateway_enforces_phase1_mate_policy() {
     assert_eq!(pc["authorized"], true, "(c) must be allowed: {pc}");
     assert_eq!(pc["reason"], "witnessed_in_domain", "(c) {pc}");
     assert_eq!(resp_c["isError"], false);
-    // The authorization surface records, it does not mutate: the response
-    // says so explicitly and carries no cloud-action artifact.
+    // Sprint 2: the authorization surface records; cloud mutation happens
+    // only via owner-granted execute of operator-provisioned plans. The
+    // response states that boundary explicitly and carries no cloud-action
+    // artifact. (Phase 2 asserted "no cloud mutation" — sprint 2 made the
+    // governed-execution path real, so the note names the grant instead.)
     assert!(pc["note"]
         .as_str()
         .unwrap_or("")
-        .contains("no cloud mutation"));
+        .contains("owner-granted execute"));
 
     // ── (d) decisions recorded — chain of trust ──
     let resp_d = deploy_tool::dispatch(

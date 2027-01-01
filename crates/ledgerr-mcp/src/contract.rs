@@ -226,8 +226,8 @@ pub const PUBLISHED_TOOLS: [ToolContractSpec; 17] = [
     },
     ToolContractSpec {
         name: DEPLOY_TOOL,
-        purpose: "deploy authorization + chain-of-trust recording (Phase 2) — authorize / query_ledger; never executes cloud mutation",
-        actions: &["authorize", "query_ledger"],
+        purpose: "deploy authorization + chain-of-trust recording + gated self-execution (sprint 2) — authorize / query_ledger / execute; execute runs operator-provisioned plans under owner grant + recorded authorization + peer witness",
+        actions: &["authorize", "query_ledger", "execute"],
     },
     ToolContractSpec {
         name: VALIDATE_PROCESS_TOOL,
@@ -1272,26 +1272,31 @@ pub fn tool_input_schema(name: &str) -> Value {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["authorize", "query_ledger"],
-                    "description": "authorize: evaluate + record a deploy authorization; query_ledger: read the chain-of-trust tail"
+                    "enum": ["authorize", "query_ledger", "execute"],
+                    "description": "authorize: evaluate + record a deploy authorization; query_ledger: read the chain-of-trust tail; execute: run an operator-provisioned plan for an authorized target (owner grant required)"
                 },
                 "actor": {
                     "type": "string",
-                    "description": "agent_id of the deploy-authority bearer requesting authorization (authorize only; must match the caller identity). Wire field is 'actor', not 'bearer': the MCP scanner's key heuristic classifies 'bearer'-containing keys as credentials."
+                    "description": "agent_id of the deploy-authority bearer requesting authorization (authorize/execute; must match the caller identity). Wire field is 'actor', not 'bearer': the MCP scanner's key heuristic classifies 'bearer'-containing keys as credentials."
                 },
                 "domain": {
                     "type": "string",
                     "enum": ["bicep", "terraform"],
-                    "description": "closed domain enum (authorize only; must match the bearer's provisioned domain)"
+                    "description": "closed domain enum (authorize/execute; must match the bearer's provisioned domain)"
                 },
                 "target": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "deploy target identifier (authorize only; presence-checked, never recorded in the ledger)"
+                    "description": "deploy target identifier (authorize/execute; presence-checked, never recorded in the ledger; execute: keys the operator-provisioned plan)"
                 },
                 "witness": {
                     "type": "string",
-                    "description": "agent_id of the peer witness required for authorization (authorize only; must be a different agent in the same domain)"
+                    "description": "agent_id of the peer witness required for authorization (authorize/execute; must be a different agent in the same domain)"
+                },
+                "authorization_seq": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "execute only — seq of the recorded ALLOWED authorize decision this run binds to (must match actor + domain)"
                 },
                 "limit": {
                     "type": "integer",
