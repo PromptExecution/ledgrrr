@@ -23,10 +23,10 @@ CREATE TABLE IF NOT EXISTS ledgrrr_gate.request (
   received_at TEXT NOT NULL,
   expires_on TEXT NOT NULL,
   ticket TEXT,
-  maybe_sent INTEGER NOT NULL DEFAULT 0 CHECK (maybe_sent >= 0),
+  maybe_sent BIGINT NOT NULL DEFAULT 0 CHECK (maybe_sent >= 0),
   backend_id TEXT,
   case_number TEXT UNIQUE,
-  attempts INTEGER NOT NULL DEFAULT 0,
+  attempts BIGINT NOT NULL DEFAULT 0,
   next_at TEXT,
   UNIQUE (caller, request_id),
   CHECK (case_number IS NULL OR backend_id IS NOT NULL)

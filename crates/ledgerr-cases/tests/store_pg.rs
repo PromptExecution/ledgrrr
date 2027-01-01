@@ -1,6 +1,10 @@
 //! The same gate on the Postgres store. Skipped unless `LEDGRRR_CASES_TEST_PG_URL` names a database
 //! the test role may write: CI stays independent of a live database. The gate's own role reaches only
 //! its schema `ledgrrr_gate`, so these tests also prove the code assumes nothing beyond it.
+//!
+//! Live-run procedure: the migrate test resets the schema first (`reset_schema`), so the one-shot
+//! copy is deterministic whatever ran before; run with `--test-threads=1`. The gate tests bootstrap
+//! the schema and use unique callers per run, so the suite is order-agnostic.
 
 use std::sync::{Arc, Mutex};
 
@@ -86,6 +90,47 @@ fn open(store: PostgresStore, backend: Box<dyn Backend>) -> Gate {
 }
 
 #[test]
+fn migrating_a_sqlite_ledger_to_postgres_keeps_its_rows() {
+    let Some(url) = url() else {
+        skip("migrating_a_sqlite_ledger_to_postgres_keeps_its_rows");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cases.db");
+    let caller = format!("pgtest-{}", run());
+    // Own the clean-database precondition: a kept database holds earlier runs'
+    // seqs and migrate skips taken ones (documented: nothing is overwritten).
+    // Reset first — then the copy is deterministic whatever ran before.
+    ledgerr_cases::reset_schema(&url).unwrap();
+    let gate = Gate::open(
+        &path,
+        Box::new(NoBackend),
+        "owner@example.com",
+        Limits::default(),
+    )
+    .unwrap();
+    let before = gate.submit(&caller, ticket("r1"), noon()).unwrap();
+    assert_eq!(before, Answer::Pending);
+    drop(gate);
+    let (requests, events) = ledgerr_cases::migrate(&path, &url).unwrap();
+    assert_eq!(
+        (requests, events),
+        (1, 1),
+        "the ledger did not copy: migrate skips seqs a kept database already holds \
+         (documented: nothing is overwritten). reset_schema should have prevented this — \
+         re-run the gated suite with --test-threads=1"
+    );
+    // Running it again copies nothing: the rows are already there.
+    assert_eq!(ledgerr_cases::migrate(&path, &url).unwrap(), (0, 0));
+    // The row in postgres is the row from sqlite: same seq, same ticket, same answer.
+    let store = PostgresStore::open(&url).unwrap();
+    let entry = store.find(&caller, "r1").unwrap().expect("the row is there");
+    assert_eq!(entry.ticket.map(|t| t.title), Some("Export does nothing".to_string()));
+    let gate = open(store, Box::new(NoBackend));
+    assert_eq!(gate.status(&caller, "r1").unwrap(), Answer::Pending);
+}
+
+#[test]
 fn the_gate_runs_on_postgres_and_keeps_its_promises() {
     let Some(url) = url() else {
         skip("the_gate_runs_on_postgres_and_keeps_its_promises");
@@ -145,35 +190,4 @@ fn a_case_number_on_postgres_outlives_its_ticket() {
         gate.submit(&caller, ticket("r1"), noon()).unwrap(),
         Answer::Logged { case: number }
     );
-}
-
-#[test]
-fn migrating_a_sqlite_ledger_to_postgres_keeps_its_rows() {
-    let Some(url) = url() else {
-        skip("migrating_a_sqlite_ledger_to_postgres_keeps_its_rows");
-        return;
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cases.db");
-    let caller = format!("pgtest-{}", run());
-    let gate = Gate::open(
-        &path,
-        Box::new(NoBackend),
-        "owner@example.com",
-        Limits::default(),
-    )
-    .unwrap();
-    let before = gate.submit(&caller, ticket("r1"), noon()).unwrap();
-    assert_eq!(before, Answer::Pending);
-    drop(gate);
-    let (requests, events) = ledgerr_cases::migrate(&path, &url).unwrap();
-    assert_eq!((requests, events), (1, 1));
-    // Running it again copies nothing: the rows are already there.
-    assert_eq!(ledgerr_cases::migrate(&path, &url).unwrap(), (0, 0));
-    // The row in postgres is the row from sqlite: same seq, same ticket, same answer.
-    let store = PostgresStore::open(&url).unwrap();
-    let entry = store.find(&caller, "r1").unwrap().expect("the row is there");
-    assert_eq!(entry.ticket.map(|t| t.title), Some("Export does nothing".to_string()));
-    let gate = open(store, Box::new(NoBackend));
-    assert_eq!(gate.status(&caller, "r1").unwrap(), Answer::Pending);
 }

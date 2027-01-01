@@ -452,11 +452,14 @@ impl PostgresStore {
     fn bootstrap(&self) -> Result<()> {
         let client = self.client()?;
         let found: Result<Option<String>> = self.rt.block_on(async {
+            // `SELECT to_regclass(...)` always returns exactly one row: the value
+            // is NULL when the relation is missing. Read it as an Option — a cold
+            // database must take the DDL path below, not fail on a NULL column.
             let row = client
                 .query_opt("SELECT to_regclass('ledgrrr_gate.request')::text", &[])
                 .await?;
             match row {
-                Some(row) => Ok(Some(row.try_get(0)?)),
+                Some(row) => Ok(row.try_get::<_, Option<String>>(0)?),
                 None => Ok(None),
             }
         });
@@ -829,11 +832,14 @@ pub fn migrate(from: &Path, uri: &str) -> Result<(u64, u64)> {
         }
         // The next number comes after the last one copied, on both tables.
         for table in ["ledgrrr_gate.request", "ledgrrr_gate.event"] {
+            // max() always returns one row: NULL when the table is empty. Read
+            // it as an Option so an empty ledger needs no re-basing.
             let last: Option<i64> = tx
                 .query_opt(&format!("SELECT max(seq) FROM {table}"), &[])
                 .await?
-                .map(|row| row.try_get::<_, i64>(0))
-                .transpose()?;
+                .map(|row| row.try_get::<_, Option<i64>>(0))
+                .transpose()?
+                .flatten();
             if let Some(last) = last {
                 tx.execute(
                     &format!("SELECT setval(pg_get_serial_sequence('{table}', 'seq'), $1)"),
@@ -845,6 +851,19 @@ pub fn migrate(from: &Path, uri: &str) -> Result<(u64, u64)> {
         tx.commit().await?;
         Ok((copied_requests, copied_events))
     })
+}
+
+/// Drops the gate's schema so the next `open` re-bootstraps it. Disaster recovery
+/// and gated-test hygiene: a kept database holds earlier runs' state, and `migrate`
+/// skips seqs already taken — resetting makes the one-shot migration deterministic.
+/// Run the gated suite with `--test-threads=1` after a reset.
+pub fn reset_schema(uri: &str) -> Result<()> {
+    let store = PostgresStore::open(uri)?;
+    let client = store.client()?;
+    store
+        .rt
+        .block_on(async { client.batch_execute("DROP SCHEMA IF EXISTS ledgrrr_gate CASCADE").await })?;
+    Ok(())
 }
 
 fn tls_connector() -> Result<tokio_postgres_rustls::MakeRustlsConnect> {
