@@ -145,6 +145,68 @@ stores keep the same rows and answer the same questions; the gate's promises abo
 ledgrrr-cases --config cases.toml --store-uri "$LEDGRRR_CASES_STORE_URI"
 ```
 
+## Inspecting the ledger (metadata only)
+
+An operator auditing gate decisions — who handed in what, when, logged/pending/refused + reason,
+case numbers, retry attempts — can read the ledger directly. Both stores answer the same
+questions. The queries below are **metadata-only**: they never select the `ticket` column,
+because "what people wrote is data… it is never logged". `ticket` is tested for existence only,
+to derive the status.
+
+### Postgres (the production ledger)
+
+Connect through the store URI. It holds credentials — keep it in the environment
+(`LEDGRRR_CASES_STORE_URI`) and never echo it:
+
+```bash
+psql "$LEDGRRR_CASES_STORE_URI"
+```
+
+Every request, who handed it in, and where it stands:
+
+```sql
+SELECT seq, caller, request_id, received_at, expires_on,
+       CASE WHEN case_number IS NOT NULL THEN 'logged'
+            WHEN ticket IS NOT NULL      THEN 'pending'
+            ELSE 'refused' END AS status,
+       case_number, attempts, next_at
+FROM ledgrrr_gate.request
+ORDER BY seq;
+```
+
+The decision log, joined to its request:
+
+```sql
+SELECT e.seq, e.at, e.request, r.caller, r.request_id, e.what
+FROM ledgrrr_gate.event e
+JOIN ledgrrr_gate.request r ON r.seq = e.request
+ORDER BY e.seq;
+```
+
+`what` is `received`, `logged`, `purged`, or a settle reason (`still there`, `was lost, sent
+again`, `deleted by a person`). A policy refusal — rate limit, or an expiry in the past — is
+refused at the door and leaves no row.
+
+### SQLite (development and tests)
+
+The same queries, without the schema prefix, against the store file:
+
+```bash
+sqlite3 cases.db
+```
+
+```sql
+SELECT seq, caller, request_id, received_at, expires_on,
+       CASE WHEN case_number IS NOT NULL THEN 'logged'
+            WHEN ticket IS NOT NULL      THEN 'pending'
+            ELSE 'refused' END AS status,
+       case_number, attempts, next_at
+FROM request
+ORDER BY seq;
+
+SELECT seq, at, request, what FROM event ORDER BY seq;
+```
+
 ## Another ticket system
 
 Implement `Backend`: `create`, `read` and `purge`. It needs a create that is safe to repeat under one key.
