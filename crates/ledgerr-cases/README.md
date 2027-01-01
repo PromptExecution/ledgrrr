@@ -122,6 +122,29 @@ recipient_username = "the recipient's Vikunja username"
 `just cases-vikunja-test` runs the gate against a real server in a container. It needs Docker, or
 Podman via `CASES_CONTAINER_RUNTIME=podman`.
 
+## The store
+
+The ledger — requests, tickets, case numbers, the append-only event log — lives in a store. Both
+stores keep the same rows and answer the same questions; the gate's promises above hold on either.
+
+- **SQLite** (default, development and tests): `--store cases.db` / `LEDGRRR_CASES_STORE`. One
+  private file, WAL, purged text does not stay. `--back-up` copies it.
+- **Postgres** (the stateless deployment): `--store-uri <url>` / `LEDGRRR_CASES_STORE_URI`, or
+  `store_uri = "postgres://…"` in the private config. The gate owns the schema `ledgrrr_gate` in
+  the shared database and is reached by its own role, which has no access to anything else.
+  `schema.sql` beside this README is the DDL, idempotent, and what IAC applies and grants from;
+  the program bootstraps it only when it runs first. The URL holds credentials: give it through
+  the environment or the private config, never as a bare argument.
+- **Moving a ledger:** `--migrate-store cases.db` (with a Postgres target) copies the SQLite rows
+  into Postgres once, keeping their `seq` and re-basing the sequences. Fine while the service
+  runs; running it again copies nothing.
+- **Tests:** `cargo test -p ledgerr-cases` covers the SQLite path. The Postgres tests need a live
+  database and skip unless `LEDGRRR_CASES_TEST_PG_URL` is set.
+
+```bash
+ledgrrr-cases --config cases.toml --store-uri "$LEDGRRR_CASES_STORE_URI"
+```
+
 ## Another ticket system
 
 Implement `Backend`: `create`, `read` and `purge`. It needs a create that is safe to repeat under one key.
