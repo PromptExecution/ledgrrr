@@ -52,6 +52,14 @@ fn main() {
 /// dispatch model (see the tokio-on-a-scratch-runtime comment on the
 /// `tokio` dependency above). Revisit if concurrent request handling is
 /// ever actually needed.
+///
+/// `POST /` is gated by an optional shared-secret bearer token (see
+/// `required_http_auth_token`): set `LEDGERR_MCP_HTTP_AUTH_TOKEN` to
+/// require every request to present `Authorization: Bearer <token>`, or
+/// leave it unset for the pre-existing open behavior. Deploy behind an
+/// authenticating ingress (ACA built-in auth, APIM, or a VNet-restricted
+/// listener) whenever possible; the token exists for deployments where
+/// that network-level control isn't available yet.
 #[cfg(feature = "http-transport")]
 fn serve_http() {
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".to_string());
@@ -60,12 +68,38 @@ fn serve_http() {
         .unwrap_or_else(|e| panic!("failed to bind {addr}: {e}"));
     tracing::info!(%addr, "ledgerr-mcp HTTP transport listening");
 
+    let auth_token = required_http_auth_token();
+    if auth_token.is_none() {
+        tracing::warn!(
+            "LEDGERR_MCP_HTTP_AUTH_TOKEN not set -- HTTP transport is accepting \
+             unauthenticated requests; only run without a token behind a trusted \
+             network boundary or an authenticating ingress"
+        );
+    }
+
     for mut request in server.incoming_requests() {
         let response = match (request.method(), request.url()) {
             (tiny_http::Method::Get, "/health") => {
                 tiny_http::Response::from_string("ok").with_status_code(200)
             }
             (tiny_http::Method::Post, "/") => {
+                // Shared-secret bearer-token gate (opt-in, see
+                // `required_http_auth_token`): checked before any parsing
+                // of the request so an unauthenticated caller never reaches
+                // caller-identity extraction or tool dispatch.
+                if let Some(expected) = &auth_token {
+                    let presented = bearer_token_from_headers(request.headers());
+                    let authorized = presented
+                        .is_some_and(|t| constant_time_eq(t.as_bytes(), expected.as_bytes()));
+                    if !authorized {
+                        let _ = request.respond(
+                            tiny_http::Response::from_string("unauthorized")
+                                .with_status_code(401),
+                        );
+                        continue;
+                    }
+                }
+
                 // Per-request caller identity (issue #224): HTTP is
                 // stateless/multi-tenant per process, so the `X-Agent-Id`
                 // header is read fresh for every request — unlike the stdio
@@ -113,6 +147,51 @@ fn agent_id_from_headers(headers: &[tiny_http::Header]) -> Option<String> {
         .iter()
         .find(|h| h.field.equiv("X-Agent-Id"))
         .map(|h| h.value.as_str().to_string())
+}
+
+/// Optional shared-secret bearer token guarding the HTTP transport's
+/// `POST /` route, from `LEDGERR_MCP_HTTP_AUTH_TOKEN`. Unset or blank ->
+/// `None`, meaning the endpoint accepts unauthenticated requests -- the
+/// same opt-in-by-default pattern this binary already uses for agent
+/// identity and ring filtering. `/health` is never gated by this: Azure
+/// Container Apps' liveness probe can't attach a header, and the route
+/// discloses nothing beyond "the process is up".
+///
+/// This token is a last line of defense, not the primary control -- the
+/// HTTP transport (#223) is meant to sit behind an authenticating ingress
+/// (Azure Container Apps' built-in auth, APIM, or a VNet-restricted
+/// listener; see docs/progressive-tool-scoping-design.md). Set this when
+/// that network-level control isn't in place yet, e.g. a direct
+/// internet-facing deployment.
+#[cfg(feature = "http-transport")]
+fn required_http_auth_token() -> Option<String> {
+    std::env::var("LEDGERR_MCP_HTTP_AUTH_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Extract a bearer token from an `Authorization: Bearer <token>` header,
+/// matching `agent_id_from_headers`'s case-insensitive field lookup.
+#[cfg(feature = "http-transport")]
+fn bearer_token_from_headers(headers: &[tiny_http::Header]) -> Option<String> {
+    let value = headers
+        .iter()
+        .find(|h| h.field.equiv("Authorization"))
+        .map(|h| h.value.as_str())?;
+    value.strip_prefix("Bearer ").map(|t| t.to_string())
+}
+
+/// Constant-time byte comparison so a wrong token guess can't be timed
+/// against the configured secret. A one-comparison use doesn't justify a
+/// dependency (e.g. `subtle`); this is the standard manual form --
+/// XOR-accumulate over the full length, no early exit on mismatch.
+#[cfg(feature = "http-transport")]
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 #[cfg(feature = "b00t")]
